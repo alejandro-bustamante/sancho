@@ -9,6 +9,7 @@ import (
 	"github.com/alejandro-bustamante/sancho/server/internal/api"
 	"github.com/alejandro-bustamante/sancho/server/internal/api/controller"
 	"github.com/alejandro-bustamante/sancho/server/internal/config"
+	"github.com/alejandro-bustamante/sancho/server/internal/redact"
 	db "github.com/alejandro-bustamante/sancho/server/internal/repository"
 	"github.com/alejandro-bustamante/sancho/server/internal/service"
 
@@ -21,6 +22,10 @@ import (
 )
 
 func main() {
+	if config.LoadErr != nil {
+		log.Fatalf("Invalid configuration: %v", config.LoadErr)
+	}
+	cfg := config.Current
 	dbPath := config.DBPath
 
 	if err := os.MkdirAll(filepath.Dir(dbPath), os.ModePerm); err != nil {
@@ -50,37 +55,36 @@ func main() {
 	fileMangerService := service.NewFileManager(conn, queries)
 	indexerService := service.NewIndexer(queries, fileMangerService)
 	proxyHandler := controller.NewProxyCORSHandler()
-	streamripService := service.NewStreamrip(indexerService, fileMangerService, queries)
+	redactor := redact.New(cfg.Secrets()...)
+	ripConfig := service.DefaultRipConfig(redactor)
+	// Saved credentials live next to the database (/data in production).
+	credentialStore := service.NewCredentialStore(filepath.Join(filepath.Dir(dbPath), "credentials.json"), cfg, ripConfig, redactor)
+	accountService := service.NewAccountService(credentialStore, redactor)
+	streamripService := service.NewStreamrip(indexerService, fileMangerService, queries, cfg, ripConfig, credentialStore, accountService, redactor)
 	thumbnailService := service.NewThumbnailService(queries)
 
 	// Inicializar handlers
 	downloadHandler := controller.NewMusicHandler(streamripService, indexerService, fileMangerService)
 	libraryHandler := controller.NewLibraryHandler(queries, indexerService, fileMangerService, thumbnailService)
 	userHandler := controller.NewUserHandler(queries)
+	v1Handler := controller.NewV1Handler(streamripService, accountService, cfg.Source, cfg.APIKey != "", config.Version)
 
 	// Configurar router
 	router := gin.Default()
 
-	// Serve library files for album art
-	router.Static("/library", config.LibraryPath)
-
-	api.RegisterRoutes(router, proxyHandler, downloadHandler, libraryHandler, userHandler)
-	// ------------------------------------------
-
-	// ------------- FRONTEND -------------------
-	// Servir archivos específicos
-	frontend := config.FrontendPath
-	// router.Static("/_app", "./build/_app")
-	router.Static("/_app", filepath.Join(frontend, "_app"))
-	// router.StaticFile("/favicon.png", "./build/favicon.png")
-	router.StaticFile("/favicon.ico", filepath.Join(frontend, "favicon.ico"))
-
-	// Servir el archivo index.html para todas las rutas que no sean API o archivos estáticos (SPA)
-	router.NoRoute(func(c *gin.Context) {
-		indexPath := filepath.Join(frontend, "index.html")
-		c.File(indexPath)
+	// Library files (album art), the API and, unless SANCHO_WEB=off, the web UI
+	api.RegisterRoutes(router, api.Options{
+		APIKey:       cfg.APIKey,
+		WebEnabled:   cfg.WebEnabled,
+		LibraryPath:  config.LibraryPath,
+		FrontendPath: config.FrontendPath,
+	}, api.Handlers{
+		Proxy:   proxyHandler,
+		Music:   downloadHandler,
+		Library: libraryHandler,
+		User:    userHandler,
+		V1:      v1Handler,
 	})
-	// ------------------------------------------
 
 	port := config.HttpPort
 	log.Printf("Server running on http://localhost:%s", port)

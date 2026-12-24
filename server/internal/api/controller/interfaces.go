@@ -5,13 +5,25 @@ import (
 	"os"
 
 	"github.com/alejandro-bustamante/sancho/server/internal/model"
+	"github.com/alejandro-bustamante/sancho/server/internal/service"
 )
 
 type Streamrip interface {
 	EnsureTrackForUser(ctx context.Context, songID, user, isrc string, quality int64) (*model.DownloadResult, error)
-	SearchSong(source, mediaType, query string) ([]model.StreamripSearchResult, error)
+	// Search uses the default source when source is empty and rip's own
+	// result limit when limit <= 0. Errors are *apierr.Error.
+	Search(ctx context.Context, source, query string, limit int) ([]model.TrackResult, error)
 	GetDownloadStatus(downloadID string) (model.DownloadStatus, string)
+	GetDownloadErrorCode(downloadID string) string
 	GetDeezerTrackSample(isrc string) (sampleUrl string, err error)
+}
+
+// Accounts reports and changes the account of each source.
+type Accounts interface {
+	Get(ctx context.Context, source string, refresh bool) model.Account
+	List(ctx context.Context, refresh bool) []model.Account
+	SetCredentials(ctx context.Context, source string, in service.CredentialsInput) (model.Account, error)
+	ClearCredentials(ctx context.Context, source string) (model.Account, error)
 }
 
 type Indexer interface {

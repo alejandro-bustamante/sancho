@@ -1,0 +1,306 @@
+openapi: 3.0.3
+info:
+  title: Sancho API
+  version: "1"
+  description: |
+    Music download service. The /api/v1 routes are the supported API.
+    The legacy routes (web UI) are kept as they were and only listed briefly.
+
+    Authentication: when the server has SANCHO_API_KEY set, every route under
+    /api and /library needs `Authorization: Bearer <key>` (or `X-API-Key`),
+    except GET /api/v1/health and OPTIONS. Without it the API is open.
+
+    Errors of /api/v1 always look like `{"error":{"code","message"}}`.
+    Credentials are never returned or logged.
+servers:
+  - url: /
+security:
+  - bearer: []
+  - apiKey: []
+paths:
+  /api/v1/health:
+    get:
+      summary: Liveness check (no key needed)
+      security: []
+      responses:
+        "200":
+          description: Alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  version: { type: string }
+  /api/v1/openapi.yaml:
+    get:
+      summary: This document
+      responses:
+        "200": { description: OpenAPI document, content: { application/yaml: {} } }
+  /api/v1/accounts:
+    get:
+      summary: State of the account of every source
+      description: Always 200; the state is the data. `unavailable` means the service did not answer, not that the key is wrong.
+      parameters:
+        - { name: refresh, in: query, schema: { type: boolean }, description: Skip the cache }
+      responses:
+        "200":
+          description: Accounts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accounts:
+                    type: array
+                    items: { $ref: "#/components/schemas/Account" }
+  /api/v1/accounts/{source}:
+    get:
+      summary: State of one account
+      parameters:
+        - { $ref: "#/components/parameters/source" }
+        - { name: refresh, in: query, schema: { type: boolean } }
+      responses:
+        "200": { description: Account, content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/accounts/{source}/refresh:
+    post:
+      summary: Check the account again
+      parameters:
+        - { $ref: "#/components/parameters/source" }
+      responses:
+        "200": { description: Account, content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/accounts/{source}/credentials:
+    put:
+      summary: Replace the credentials of a source
+      description: |
+        Requires SANCHO_API_KEY to be set (403 api_key_required otherwise).
+        The new credentials are tested first, without touching the ones in use.
+        They are saved only if the account can download; otherwise the
+        previous ones stay (422 with the status code, or 503 `unavailable`).
+        Saved credentials win over the environment and are stored in plain
+        text in credentials.json (mode 0600) next to the database.
+        Qobuz: user_id and token are required; app_id and secrets keep the
+        current values when omitted. Deezer: arl. Body limit: 16 KB, no
+        control characters.
+      parameters:
+        - { $ref: "#/components/parameters/source" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CredentialsInput" }
+      responses:
+        "200": { description: Saved; the new state of the account, content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Delete the saved credentials and go back to the environment ones
+      description: Requires SANCHO_API_KEY to be set (403 api_key_required otherwise).
+      parameters:
+        - { $ref: "#/components/parameters/source" }
+      responses:
+        "200": { description: State of the account with the environment credentials, content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/search:
+    get:
+      summary: Search tracks
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string } }
+        - { name: source, in: query, schema: { type: string, enum: [qobuz, deezer] }, description: Defaults to SANCHO_SOURCE }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        "200":
+          description: Results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  source: { type: string }
+                  query: { type: string }
+                  count: { type: integer }
+                  results:
+                    type: array
+                    items: { $ref: "#/components/schemas/TrackResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "402": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
+  # ---- Legacy routes, unchanged for the web UI ----
+  /api/search:
+    get:
+      summary: "Legacy: search tracks in the default source"
+      description: 'Failures answer 400 with `error`, `details` (the cause) and `code`.'
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{message, results[]}" }
+        "400": { description: "{error, details, code}" }
+  /api/downloads:
+    post:
+      summary: "Legacy: download a track for a user (default source)"
+      description: 'Body {id, isrc, user, quality}. quality is required but ignored: the quality used is always 2, as before. Failures keep 500 and gain `code`.'
+      responses:
+        "200": { description: Already in the account }
+        "202": { description: Downloading or linking }
+        "500": { description: "{error, details, code}" }
+  /api/downloads/{id}/status:
+    get:
+      summary: "Legacy: status of a download (adds `code` when failed)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{downloadId, status, error?, code?}" }
+  /api/search/{isrc}/sample:
+    get:
+      summary: "Legacy: Deezer sample URL"
+      parameters:
+        - { name: isrc, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{message, sample_url}" }
+  /api/tracks:
+    get:
+      summary: "Legacy: every track"
+      responses:
+        "200": { description: Array of tracks }
+  /api/tracks/search:
+    get:
+      summary: "Legacy: search the library by title"
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Array of tracks }
+  /api/tracks/{trackId}/stream:
+    get:
+      summary: "Legacy: audio file of a track"
+      parameters:
+        - { name: trackId, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Audio file }
+  /api/users/{username}/tracks:
+    get:
+      summary: "Legacy: tracks of a user"
+      parameters:
+        - { name: username, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Array of tracks }
+  /api/users/{username}/tracks/{trackId}:
+    delete:
+      summary: "Legacy: remove a track from a user"
+      parameters:
+        - { name: username, in: path, required: true, schema: { type: string } }
+        - { name: trackId, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: "{message}" }
+  /api/library/thumbnails:
+    post:
+      summary: "Legacy: generate album thumbnails"
+      responses:
+        "202": { description: Started }
+  /api/library/thumbnails/status:
+    get:
+      summary: "Legacy: thumbnail generation status"
+      responses:
+        "200": { description: "{isRunning, processed, total, error}" }
+  /api/users:
+    post:
+      summary: "Legacy: register a user"
+      responses:
+        "201": { description: Created }
+    delete:
+      summary: "Legacy: placeholder, does nothing yet"
+      responses:
+        "200": { description: Empty }
+  /api/users/{id}:
+    patch:
+      summary: "Legacy: placeholder, does nothing yet"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Empty }
+  /api/auth:
+    post:
+      summary: "Legacy: check a user's password"
+      responses:
+        "200": { description: Authenticated }
+  /api/proxy:
+    get:
+      summary: "Legacy, only when SANCHO_WEB is not off: CORS proxy for the web UI"
+      responses:
+        "200": { description: Proxied response }
+  /api/index:
+    post:
+      summary: "Legacy, only when SANCHO_WEB is not off: index a folder"
+      responses:
+        "202": { description: Started }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+    apiKey: { type: apiKey, in: header, name: X-API-Key }
+  parameters:
+    source:
+      name: source
+      in: path
+      required: true
+      schema: { type: string, enum: [qobuz, deezer] }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              enum: [no_subscription, login_failed, bad_app_credentials, not_available, quality_not_allowed, timeout, invalid_request, unauthorized, not_configured, unavailable, internal, not_found, api_key_required]
+            message: { type: string }
+    Account:
+      type: object
+      properties:
+        source: { type: string, enum: [qobuz, deezer] }
+        status:
+          type: string
+          enum: [ok, no_subscription, login_failed, bad_app_credentials, not_configured, unavailable]
+        can_search: { type: boolean }
+        can_download: { type: boolean, description: True only when status is ok }
+        plan: { type: string, nullable: true }
+        max_quality: { type: integer, nullable: true, description: "Highest quality level the plan allows (qobuz 1..4, deezer 0..2)" }
+        subscription_ends_at: { type: string, nullable: true }
+        checked_at: { type: string, format: date-time }
+        credentials_source: { type: string, enum: [saved, env, none] }
+        message: { type: string }
+    CredentialsInput:
+      type: object
+      description: "Qobuz: user_id and token required. Deezer: arl."
+      properties:
+        user_id: { type: string }
+        token: { type: string }
+        app_id: { type: string }
+        secrets: { type: array, items: { type: string } }
+        arl: { type: string }
+    TrackResult:
+      type: object
+      properties:
+        source: { type: string }
+        id: { type: string }
+        title: { type: string }
+        artist: { type: string }
+        album: { type: string }
+        duration: { type: integer, description: Seconds }
+        isrc: { type: string, nullable: true }
+        image: { type: string, nullable: true }
+        max_quality: { type: integer, nullable: true }
+        max_bit_depth: { type: integer, nullable: true }
+        max_sample_rate: { type: integer, nullable: true, description: Hz }
