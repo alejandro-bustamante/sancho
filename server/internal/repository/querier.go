@@ -13,13 +13,17 @@ type Querier interface {
 	AddTrackToUser(ctx context.Context, arg AddTrackToUserParams) error
 	AlbumExistsByDeezerID(ctx context.Context, deezerID sql.NullString) (int64, error)
 	ArtistExistsByDeezerID(ctx context.Context, deezerID sql.NullString) (int64, error)
+	CancelQueuedDownloadJob(ctx context.Context, arg CancelQueuedDownloadJobParams) (int64, error)
 	CountAlbumsByArtist(ctx context.Context, artistID int64) (int64, error)
+	CountDownloadJobsByStatus(ctx context.Context) ([]CountDownloadJobsByStatusRow, error)
+	CountQueuedDownloadJobsBySource(ctx context.Context) ([]CountQueuedDownloadJobsBySourceRow, error)
 	CountTracksInAlbum(ctx context.Context, albumID sql.NullInt64) (int64, error)
 	CountUsersForTrack(ctx context.Context, trackID sql.NullInt64) (int64, error)
 	DeleteAlbum(ctx context.Context, id int64) error
 	DeleteArtist(ctx context.Context, id int64) error
 	DeleteTrack(ctx context.Context, id int64) error
 	DeleteUserTrack(ctx context.Context, arg DeleteUserTrackParams) error
+	FinishDownloadJob(ctx context.Context, arg FinishDownloadJobParams) error
 	GetAlbumByDeezerID(ctx context.Context, deezerID sql.NullString) (Album, error)
 	GetAlbumByNormalizedTitleAndArtist(ctx context.Context, arg GetAlbumByNormalizedTitleAndArtistParams) (Album, error)
 	GetAlbumByTrackID(ctx context.Context, trackID int64) (Album, error)
@@ -27,20 +31,36 @@ type Querier interface {
 	GetArtistByDeezerID(ctx context.Context, deezerID sql.NullString) (Artist, error)
 	GetArtistByNormalizedName(ctx context.Context, normalizedName string) (Artist, error)
 	GetArtistByTrackID(ctx context.Context, trackID int64) (Artist, error)
+	GetDownloadJob(ctx context.Context, id string) (DownloadJob, error)
 	GetFirstTrackByAlbumID(ctx context.Context, albumID sql.NullInt64) (Track, error)
+	GetLiveDownloadJob(ctx context.Context, arg GetLiveDownloadJobParams) (DownloadJob, error)
 	GetTrackByID(ctx context.Context, id int64) (Track, error)
 	GetUserByUsername(ctx context.Context, username string) (User, error)
 	GetUserTrack(ctx context.Context, arg GetUserTrackParams) (UserTrack, error)
+	GetUsernameByID(ctx context.Context, id int64) (string, error)
 	InsertAlbum(ctx context.Context, arg InsertAlbumParams) (Album, error)
 	InsertArtist(ctx context.Context, arg InsertArtistParams) (Artist, error)
 	InsertDownloadHistory(ctx context.Context, arg InsertDownloadHistoryParams) (DownloadHistory, error)
+	InsertDownloadJob(ctx context.Context, arg InsertDownloadJobParams) (DownloadJob, error)
 	InsertTrack(ctx context.Context, arg InsertTrackParams) (Track, error)
 	InsertUser(ctx context.Context, arg InsertUserParams) (User, error)
 	IsTrackLinkedToUserByUsernameAndISRC(ctx context.Context, arg IsTrackLinkedToUserByUsernameAndISRCParams) (int64, error)
+	ListDownloadJobs(ctx context.Context, arg ListDownloadJobsParams) ([]DownloadJob, error)
+	ListISRCsInLibrary(ctx context.Context, isrcs []sql.NullString) ([]ListISRCsInLibraryRow, error)
+	ListISRCsOwnedByUser(ctx context.Context, arg ListISRCsOwnedByUserParams) ([]sql.NullString, error)
+	ListISRCsWithLiveJob(ctx context.Context, arg ListISRCsWithLiveJobParams) ([]string, error)
+	ListInterruptedDownloadJobs(ctx context.Context) ([]DownloadJob, error)
 	ListTracksByDate(ctx context.Context) ([]Track, error)
 	ListTracksByUsername(ctx context.Context, username string) ([]ListTracksByUsernameRow, error)
+	ListUserTracksPage(ctx context.Context, arg ListUserTracksPageParams) ([]ListUserTracksPageRow, error)
+	NextQueuedDownloadJob(ctx context.Context, arg NextQueuedDownloadJobParams) (DownloadJob, error)
+	NextRetryDownloadJob(ctx context.Context, now sql.NullTime) (DownloadJob, error)
+	RequeueDownloadJob(ctx context.Context, arg RequeueDownloadJobParams) error
+	RetryDownloadJob(ctx context.Context, arg RetryDownloadJobParams) (DownloadJob, error)
 	SearchTracksByISRC(ctx context.Context, isrc sql.NullString) (Track, error)
 	SearchTracksByTitle(ctx context.Context, title sql.NullString) ([]Track, error)
+	SetDownloadJobStatus(ctx context.Context, arg SetDownloadJobStatusParams) error
+	StartDownloadJob(ctx context.Context, arg StartDownloadJobParams) (int64, error)
 	TrackExistsByISRC(ctx context.Context, isrc sql.NullString) (int64, error)
 	UpdateAlbumArtPath(ctx context.Context, arg UpdateAlbumArtPathParams) error
 	UpdateDownloadCompletion(ctx context.Context, arg UpdateDownloadCompletionParams) error

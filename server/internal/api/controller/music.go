@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/alejandro-bustamante/sancho/server/internal/apierr"
 	"github.com/alejandro-bustamante/sancho/server/internal/model"
 	"github.com/gin-gonic/gin"
 )
@@ -21,6 +22,11 @@ func NewMusicHandler(s Streamrip, x Indexer, f FileManager) *MusicHandler {
 		fileManagerService: f,
 	}
 }
+
+// legacyQuality is what the web UI has always asked for. The quality field of
+// the legacy route is accepted but ignored, so clients that send another
+// value keep getting the same files.
+const legacyQuality = 2
 
 type DownloadRequest struct {
 	// Qobuz song's ids in their json are strings
@@ -48,10 +54,10 @@ func (h *MusicHandler) DownloadSingleTrack(c *gin.Context) {
 	}
 
 	log.Printf("Download started for song with Qobuz ID: %s, ISRC: %s", req.ID, req.ISRC)
-	result, err := h.streamripService.EnsureTrackForUser(c.Request.Context(), req.ID, req.User, req.ISRC, req.Quality)
+	result, err := h.streamripService.EnsureTrackForUser(c.Request.Context(), req.ID, req.User, req.ISRC, legacyQuality)
 	if err != nil {
 		log.Printf("Error downloading and indexing song: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to start download", "details": err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to start download", "details": err.Error(), "code": apierr.As(err).Code})
 		return
 	}
 	switch result.Action {
@@ -90,13 +96,14 @@ func (h *MusicHandler) SearchTracksByTitle(c *gin.Context) {
 		return
 	}
 
-	results, err := h.streamripService.SearchSong("qobuz", "track", query)
+	results, err := h.streamripService.Search(c.Request.Context(), "", query, 0)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Failed to search the track", "details": err.Error()})
+		e := apierr.As(err)
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Failed to search the track", "details": e.Message, "code": e.Code})
 		return
 	}
 
-	preview := model.MapToTrackPreviews(results)
+	preview := model.ToPreviews(results)
 	c.JSON(http.StatusOK, gin.H{
 		"message": "Búsqueda completada",
 		"results": preview,
@@ -157,6 +164,7 @@ func (h *MusicHandler) GetDownloadStatus(c *gin.Context) {
 	resp := gin.H{"downloadId": downloadID, "status": status}
 	if status == model.StatusFailed {
 		resp["error"] = errMsg
+		resp["code"] = h.streamripService.GetDownloadErrorCode(downloadID)
 	}
 	c.JSON(http.StatusOK, resp)
 }

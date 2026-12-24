@@ -42,6 +42,29 @@ type DownloadHistory struct {
 	ErrorMessage sql.NullString `json:"error_message"`
 }
 
+type DownloadJob struct {
+	ID            string         `json:"id"`
+	UserID        int64          `json:"user_id"`
+	Source        string         `json:"source"`
+	SourceTrackID string         `json:"source_track_id"`
+	Isrc          string         `json:"isrc"`
+	Quality       int64          `json:"quality"`
+	Status        string         `json:"status"`
+	Action        string         `json:"action"`
+	Attempts      int64          `json:"attempts"`
+	MaxAttempts   int64          `json:"max_attempts"`
+	ErrorCode     sql.NullString `json:"error_code"`
+	ErrorMessage  sql.NullString `json:"error_message"`
+	Warning       sql.NullString `json:"warning"`
+	TrackID       sql.NullInt64  `json:"track_id"`
+	BatchID       sql.NullString `json:"batch_id"`
+	RetryAt       sql.NullTime   `json:"retry_at"`
+	CreatedAt     time.Time      `json:"created_at"`
+	StartedAt     sql.NullTime   `json:"started_at"`
+	FinishedAt    sql.NullTime   `json:"finished_at"`
+	UpdatedAt     time.Time      `json:"updated_at"`
+}
+
 type Track struct {
 	ID              int64          `json:"id"`
 	Title           string         `json:"title"`

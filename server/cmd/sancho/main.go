@@ -1,14 +1,20 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"log"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
+	"time"
 
 	"github.com/alejandro-bustamante/sancho/server/internal/api"
 	"github.com/alejandro-bustamante/sancho/server/internal/api/controller"
 	"github.com/alejandro-bustamante/sancho/server/internal/config"
+	"github.com/alejandro-bustamante/sancho/server/internal/redact"
 	db "github.com/alejandro-bustamante/sancho/server/internal/repository"
 	"github.com/alejandro-bustamante/sancho/server/internal/service"
 
@@ -21,6 +27,10 @@ import (
 )
 
 func main() {
+	if config.LoadErr != nil {
+		log.Fatalf("Invalid configuration: %v", config.LoadErr)
+	}
+	cfg := config.Current
 	dbPath := config.DBPath
 
 	if err := os.MkdirAll(filepath.Dir(dbPath), os.ModePerm); err != nil {
@@ -50,43 +60,70 @@ func main() {
 	fileMangerService := service.NewFileManager(conn, queries)
 	indexerService := service.NewIndexer(queries, fileMangerService)
 	proxyHandler := controller.NewProxyCORSHandler()
-	streamripService := service.NewStreamrip(indexerService, fileMangerService, queries)
+	redactor := redact.New(cfg.Secrets()...)
+	ripConfig := service.DefaultRipConfig(redactor)
+	// Saved credentials live next to the database (/data in production).
+	credentialStore := service.NewCredentialStore(filepath.Join(filepath.Dir(dbPath), "credentials.json"), cfg, ripConfig, redactor)
+	accountService := service.NewAccountService(credentialStore, redactor)
+	streamripService := service.NewStreamrip(indexerService, fileMangerService, queries, cfg, ripConfig, credentialStore, accountService, redactor)
 	thumbnailService := service.NewThumbnailService(queries)
+	queue := service.NewQueue(queries, streamripService, indexerService, fileMangerService, accountService, credentialStore, redactor)
 
 	// Inicializar handlers
 	downloadHandler := controller.NewMusicHandler(streamripService, indexerService, fileMangerService)
 	libraryHandler := controller.NewLibraryHandler(queries, indexerService, fileMangerService, thumbnailService)
 	userHandler := controller.NewUserHandler(queries)
+	v1Handler := controller.NewV1Handler(streamripService, accountService, queue, cfg.Source, cfg.APIKey != "", config.Version)
 
 	// Configurar router
 	router := gin.Default()
 
-	// Serve library files for album art
-	router.Static("/library", config.LibraryPath)
-
-	api.RegisterRoutes(router, proxyHandler, downloadHandler, libraryHandler, userHandler)
-	// ------------------------------------------
-
-	// ------------- FRONTEND -------------------
-	// Servir archivos específicos
-	frontend := config.FrontendPath
-	// router.Static("/_app", "./build/_app")
-	router.Static("/_app", filepath.Join(frontend, "_app"))
-	// router.StaticFile("/favicon.png", "./build/favicon.png")
-	router.StaticFile("/favicon.ico", filepath.Join(frontend, "favicon.ico"))
-
-	// Servir el archivo index.html para todas las rutas que no sean API o archivos estáticos (SPA)
-	router.NoRoute(func(c *gin.Context) {
-		indexPath := filepath.Join(frontend, "index.html")
-		c.File(indexPath)
+	// Library files (album art), the API and, unless SANCHO_WEB=off, the web UI
+	api.RegisterRoutes(router, api.Options{
+		APIKey:       cfg.APIKey,
+		WebEnabled:   cfg.WebEnabled,
+		LibraryPath:  config.LibraryPath,
+		FrontendPath: config.FrontendPath,
+	}, api.Handlers{
+		Proxy:   proxyHandler,
+		Music:   downloadHandler,
+		Library: libraryHandler,
+		User:    userHandler,
+		V1:      v1Handler,
 	})
-	// ------------------------------------------
+
+	// SIGINT/SIGTERM: the HTTP server drains and the worker puts the job in
+	// progress back in the queue.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		queue.Run(ctx)
+	}()
 
 	port := config.HttpPort
-	log.Printf("Server running on http://localhost:%s", port)
-	// if err := router.Run(":" + port); err != nil {
-	if err := router.Run(":" + port); err != nil {
+	srv := &http.Server{Addr: ":" + port, Handler: router}
+	serveErr := make(chan error, 1)
+	go func() {
+		log.Printf("Server running on http://localhost:%s", port)
+		serveErr <- srv.ListenAndServe()
+	}()
+	select {
+	case err := <-serveErr:
 		log.Fatalf("Could not initialize the server. Error: %v", err)
+	case <-ctx.Done():
+	}
+	log.Printf("Shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("HTTP shutdown: %v", err)
+	}
+	select {
+	case <-workerDone:
+	case <-time.After(15 * time.Second):
+		log.Printf("The download worker did not stop in time")
 	}
 }
 

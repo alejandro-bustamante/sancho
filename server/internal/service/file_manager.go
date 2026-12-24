@@ -261,7 +261,7 @@ func (fm *FileManager) DeleteTrackForUser(ctx context.Context, username string, 
 		globalArtistDir := filepath.Dir(globalAlbumDir)
 
 		if err := os.Remove(track.FilePath); err != nil {
-			return fmt.Errorf("could not remove physical file %s: %w", err)
+			return fmt.Errorf("could not remove physical file %s: %w", track.FilePath, err)
 		}
 
 		if err := removeDirIfEmpty(globalAlbumDir); err != nil {
