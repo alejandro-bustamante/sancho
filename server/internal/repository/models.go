@@ -42,6 +42,29 @@ type DownloadHistory struct {
 	ErrorMessage sql.NullString `json:"error_message"`
 }
 
+type DownloadJob struct {
+	ID            string         `json:"id"`
+	UserID        int64          `json:"user_id"`
+	Source        string         `json:"source"`
+	SourceTrackID string         `json:"source_track_id"`
+	Isrc          string         `json:"isrc"`
+	Quality       int64          `json:"quality"`
+	Status        string         `json:"status"`
+	Action        string         `json:"action"`
+	Attempts      int64          `json:"attempts"`
+	MaxAttempts   int64          `json:"max_attempts"`
+	ErrorCode     sql.NullString `json:"error_code"`
+	ErrorMessage  sql.NullString `json:"error_message"`
+	Warning       sql.NullString `json:"warning"`
+	TrackID       sql.NullInt64  `json:"track_id"`
+	BatchID       sql.NullString `json:"batch_id"`
+	RetryAt       sql.NullTime   `json:"retry_at"`
+	CreatedAt     time.Time      `json:"created_at"`
+	StartedAt     sql.NullTime   `json:"started_at"`
+	FinishedAt    sql.NullTime   `json:"finished_at"`
+	UpdatedAt     time.Time      `json:"updated_at"`
+}
+
 type Track struct {
 	ID              int64          `json:"id"`
 	Title           string         `json:"title"`
@@ -59,6 +82,23 @@ type Track struct {
 	Isrc            sql.NullString `json:"isrc"`
 	Composer        sql.NullString `json:"composer"`
 	CreatedAt       time.Time      `json:"created_at"`
+}
+
+type TrackQuality struct {
+	TrackID           int64          `json:"track_id"`
+	Codec             sql.NullString `json:"codec"`
+	BitDepth          sql.NullInt64  `json:"bit_depth"`
+	SampleRate        sql.NullInt64  `json:"sample_rate"`
+	Bitrate           sql.NullInt64  `json:"bitrate"`
+	Level             sql.NullInt64  `json:"level"`
+	WantedLevel       int64          `json:"wanted_level"`
+	MaxAvailableLevel sql.NullInt64  `json:"max_available_level"`
+	MaxCheckedAt      sql.NullTime   `json:"max_checked_at"`
+	Status            string         `json:"status"`
+	Source            sql.NullString `json:"source"`
+	SourceTrackID     sql.NullString `json:"source_track_id"`
+	CheckedAt         time.Time      `json:"checked_at"`
+	Error             sql.NullString `json:"error"`
 }
 
 type User struct {

@@ -129,6 +129,7 @@ type DeezerSearchResponse struct {
 type DownloadStatus string
 
 const (
+	StatusQueued      DownloadStatus = "queued"
 	StatusSuccess     DownloadStatus = "success"
 	StatusDownloading DownloadStatus = "downloading"
 	StatusIndexing    DownloadStatus = "indexing"

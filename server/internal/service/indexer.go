@@ -23,13 +23,28 @@ import (
 type Indexer struct {
 	queries     *db.Queries
 	fileManager *FileManager
+	// DeezerBase is the Deezer API used to find the artist and album ids.
+	DeezerBase string
 }
 
 func NewIndexer(queries *db.Queries, fileManager *FileManager) *Indexer {
 	return &Indexer{
 		queries:     queries,
 		fileManager: fileManager,
+		DeezerBase:  "https://api.deezer.com",
 	}
+}
+
+// FileISRC reads the ISRC tag of an audio file ("" when it has none).
+func (x *Indexer) FileISRC(path string) (string, error) {
+	tags, err := tag.ReadTags(path)
+	if err != nil {
+		return "", fmt.Errorf("error reading tags: %w", err)
+	}
+	if vals := tags[tag.ISRC]; len(vals) > 0 {
+		return vals[0], nil
+	}
+	return "", nil
 }
 
 type DeezerIDs struct {
@@ -261,7 +276,7 @@ type deezerIDResponse struct {
 }
 
 func (x *Indexer) getDeezerIDs(isrc string) (DeezerIDs, error) {
-	url := fmt.Sprintf("https://api.deezer.com/track/isrc:%s", isrc)
+	url := fmt.Sprintf("%s/track/isrc:%s", x.DeezerBase, isrc)
 
 	client := &http.Client{
 		Timeout: 10 * time.Second,
@@ -293,7 +308,7 @@ type deezerNumTracksResponse struct {
 }
 
 func (x *Indexer) getAlbumTrackNumber(deezerID int) (int, error) {
-	url := fmt.Sprintf("https://api.deezer.com/album/%d", deezerID)
+	url := fmt.Sprintf("%s/album/%d", x.DeezerBase, deezerID)
 	client := &http.Client{
 		Timeout: 10 * time.Second,
 	}

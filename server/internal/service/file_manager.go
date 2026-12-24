@@ -16,6 +16,8 @@ import (
 type FileManager struct {
 	db      *sql.DB
 	queries *db.Queries
+	// crashAt stops SwapTrackFile after a stage without undoing it (tests).
+	crashAt string
 }
 
 func NewFileManager(db *sql.DB, queries *db.Queries) *FileManager {
@@ -261,7 +263,7 @@ func (fm *FileManager) DeleteTrackForUser(ctx context.Context, username string, 
 		globalArtistDir := filepath.Dir(globalAlbumDir)
 
 		if err := os.Remove(track.FilePath); err != nil {
-			return fmt.Errorf("could not remove physical file %s: %w", err)
+			return fmt.Errorf("could not remove physical file %s: %w", track.FilePath, err)
 		}
 
 		if err := removeDirIfEmpty(globalAlbumDir); err != nil {

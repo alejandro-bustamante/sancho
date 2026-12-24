@@ -1,0 +1,731 @@
+openapi: 3.0.3
+info:
+  title: Sancho API
+  version: "1"
+  description: |
+    Music download service. The /api/v1 routes are the supported API.
+    The legacy routes (web UI) are kept as they were and only listed briefly.
+
+    Authentication: when the server has SANCHO_API_KEY set, every route under
+    /api and /library needs `Authorization: Bearer <key>` (or `X-API-Key`),
+    except GET /api/v1/health and OPTIONS. Without it the API is open.
+
+    Errors of /api/v1 always look like `{"error":{"code","message"}}`.
+    Credentials are never returned or logged.
+servers:
+  - url: /
+security:
+  - bearer: []
+  - apiKey: []
+paths:
+  /api/v1/health:
+    get:
+      summary: Liveness check (no key needed)
+      security: []
+      responses:
+        "200":
+          description: Alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  version: { type: string }
+  /api/v1/openapi.yaml:
+    get:
+      summary: This document
+      responses:
+        "200": { description: OpenAPI document, content: { application/yaml: {} } }
+  /api/v1/accounts:
+    get:
+      summary: State of the account of every source
+      description: Always 200; the state is the data. `unavailable` means the service did not answer, not that the key is wrong.
+      parameters:
+        - { name: refresh, in: query, schema: { type: boolean }, description: Skip the cache }
+      responses:
+        "200":
+          description: Accounts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accounts:
+                    type: array
+                    items: { $ref: "#/components/schemas/Account" }
+  /api/v1/accounts/{source}:
+    get:
+      summary: State of one account
+      parameters:
+        - { $ref: "#/components/parameters/source" }
+        - { name: refresh, in: query, schema: { type: boolean } }
+      responses:
+        "200": { description: Account, content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/accounts/{source}/refresh:
+    post:
+      summary: Check the account again
+      parameters:
+        - { $ref: "#/components/parameters/source" }
+      responses:
+        "200": { description: Account, content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/accounts/{source}/credentials:
+    put:
+      summary: Replace the credentials of a source
+      description: |
+        Requires SANCHO_API_KEY to be set (403 api_key_required otherwise).
+        The new credentials are tested first, without touching the ones in use.
+        They are saved only if the account can download; otherwise the
+        previous ones stay (422 with the status code, or 503 `unavailable`).
+        Saved credentials win over the environment and are stored in plain
+        text in credentials.json (mode 0600) next to the database.
+        Qobuz: user_id and token are required; app_id and secrets keep the
+        current values when omitted. Deezer: arl. Body limit: 16 KB, no
+        control characters.
+      parameters:
+        - { $ref: "#/components/parameters/source" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CredentialsInput" }
+      responses:
+        "200": { description: Saved; the new state of the account, content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Delete the saved credentials and go back to the environment ones
+      description: Requires SANCHO_API_KEY to be set (403 api_key_required otherwise).
+      parameters:
+        - { $ref: "#/components/parameters/source" }
+      responses:
+        "200": { description: State of the account with the environment credentials, content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/search:
+    get:
+      summary: Search tracks
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string } }
+        - { name: source, in: query, schema: { type: string, enum: [qobuz, deezer] }, description: Defaults to SANCHO_SOURCE }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        "200":
+          description: Results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  source: { type: string }
+                  query: { type: string }
+                  count: { type: integer }
+                  results:
+                    type: array
+                    items: { $ref: "#/components/schemas/TrackResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "402": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
+  /api/v1/downloads:
+    post:
+      summary: Queue songs for a user
+      description: |
+        Up to 100 items. One job per item: `noop` (already finished) when the
+        user has the song, `link` when it is in the library (another user
+        downloaded it) and `download` otherwise. An item with a live job
+        (queued, downloading or indexing for the same user, source and song)
+        returns that job. `quality` defaults to 2 and is lowered to what the
+        plan allows. If the account of the source does not work the jobs wait
+        (the queue pauses) instead of failing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user, items]
+              properties:
+                user: { type: string }
+                source: { type: string, enum: [qobuz, deezer], description: Defaults to SANCHO_SOURCE }
+                quality: { type: integer, description: "qobuz 1..4, deezer 0..2; default 2" }
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [id, isrc]
+                    properties:
+                      id: { type: string, description: Id of the song in the source }
+                      isrc: { type: string }
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  batch_id: { type: string }
+                  jobs:
+                    type: array
+                    items: { $ref: "#/components/schemas/Job" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    get:
+      summary: List jobs, oldest first
+      parameters:
+        - { name: user, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [queued, downloading, indexing, success, failed, canceled] } }
+        - { name: batch_id, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string }, description: next_cursor of the previous page }
+      responses:
+        "200":
+          description: A page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jobs:
+                    type: array
+                    items: { $ref: "#/components/schemas/Job" }
+                  next_cursor: { type: string, nullable: true }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/downloads/{id}:
+    get:
+      summary: One job
+      parameters:
+        - { $ref: "#/components/parameters/jobId" }
+      responses:
+        "200": { description: Job, content: { application/json: { schema: { $ref: "#/components/schemas/Job" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Cancel a job
+      description: A queued job becomes canceled. One in progress is stopped (rip is killed and its temporary files removed). 409 when it already finished.
+      parameters:
+        - { $ref: "#/components/parameters/jobId" }
+      responses:
+        "200": { description: The canceled job, content: { application/json: { schema: { $ref: "#/components/schemas/Job" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/downloads/{id}/retry:
+    post:
+      summary: Put a failed or canceled job back in the queue
+      description: Attempts start again from zero. 409 for any other status, or when the same song already has a live job.
+      parameters:
+        - { $ref: "#/components/parameters/jobId" }
+      responses:
+        "202": { description: The queued job, content: { application/json: { schema: { $ref: "#/components/schemas/Job" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/queue:
+    get:
+      summary: State of the queue
+      description: |
+        Per source: whether it is paused and why (`reason` is the account
+        status: no_subscription, login_failed or bad_app_credentials) and how
+        many jobs wait. A paused source resumes when its credentials are
+        changed, when a refresh of the account gives ok, or when the periodic
+        check (every 10 minutes) finds the account working.
+      responses:
+        "200": { description: State, content: { application/json: { schema: { $ref: "#/components/schemas/QueueState" } } } }
+  /api/v1/library/check:
+    post:
+      summary: State of a list of ISRCs for a user
+      description: |
+        Up to 500 ISRCs, answered in the same order. `owned`: the user has it.
+        `queued`: the user has a live job for it. `in_library`: another user
+        downloaded it, so linking it is instant. `missing`. `track_id` is set
+        whenever the song is in the library.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user, isrcs]
+              properties:
+                user: { type: string }
+                isrcs: { type: array, minItems: 1, maxItems: 500, items: { type: string } }
+      responses:
+        "200":
+          description: One result per ISRC
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { type: string }
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        isrc: { type: string }
+                        state: { type: string, enum: [owned, in_library, queued, missing] }
+                        track_id: { type: integer, nullable: true }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/users/{user}/tracks:
+    get:
+      summary: Tracks of a user, by track id
+      parameters:
+        - { name: user, in: path, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: A page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { type: string }
+                  tracks:
+                    type: array
+                    items: { $ref: "#/components/schemas/LibraryTrack" }
+                  next_cursor: { type: string, nullable: true }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/tracks:
+    get:
+      summary: Tracks of the library with the quality of their file, by track id
+      description: |
+        Every track of the library (all users) unless filtered. `quality` is
+        null until the file has been read (the scan does it at startup and on
+        demand, and every download records it). `quality_status` only matches
+        tracks that have a quality row.
+
+        **Quality levels** (one scale for every source and format):
+        `0` lossy below 320 kbps, `1` lossy 320 kbps, `2` lossless 16 bits up
+        to 48 kHz, `3` lossless 24 bits (or above 48 kHz) up to 96 kHz, `4`
+        lossless above 96 kHz. Levels 1 to 4 are the Qobuz quality numbers;
+        Deezer uses 0 to 2. The level is read from the file header (FLAC
+        STREAMINFO, or the audio properties for other formats).
+
+        **Status**: `max_available` when level >= the best the source offers;
+        `below` when a higher maximum is known, or when it is not known and
+        level < wanted_level; `ok` when level >= wanted_level and the maximum
+        is not known; `unknown` when the file cannot be read (`error` says why:
+        `file_missing` or `unreadable_file`).
+      parameters:
+        - { name: user, in: query, schema: { type: string }, description: Only tracks this user has }
+        - { name: isrc, in: query, schema: { type: string } }
+        - { name: quality_status, in: query, schema: { type: string, enum: [ok, below, max_available, unknown] } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: cursor, in: query, schema: { type: string }, description: next_cursor of the previous page }
+      responses:
+        "200":
+          description: A page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tracks:
+                    type: array
+                    items: { $ref: "#/components/schemas/QualityTrack" }
+                  next_cursor: { type: string, nullable: true }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/tracks/{id}:
+    get:
+      summary: One track with its quality and the users that have it
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Track, content: { application/json: { schema: { $ref: "#/components/schemas/QualityTrack" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/tracks/{id}/upgrade:
+    post:
+      summary: Look for a better file for one track
+      description: |
+        Queues one `upgrade` job (it shows in `/downloads` and `/queue`). A
+        track with a live upgrade job returns that job. The job belongs to the
+        first user that has the track. The body is optional.
+
+        The job finds the song in the source by ISRC (when the id is not known
+        yet), downloads into its own staging folder and checks that the file
+        reads, has the same ISRC, lasts the same (within 2 s) and has a strictly
+        higher level. If not, the current file is left untouched and the job
+        fails at once, without retries, with `isrc_mismatch`,
+        `duration_mismatch`, `not_better`, `source_track_not_found` or
+        `file_missing`. If so, the old file is kept as `<name>.sancho-old`
+        until the database points to the new one; the track keeps its id, its
+        users and its history; when the extension changes (mp3 to flac) the
+        link of every user is made again. A crash in between is repaired at
+        the next start. Account problems pause the queue like downloads do.
+        `quality` defaults to the best of the source and is lowered to the
+        plan and to the maximum known for the song.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                source: { type: string, enum: [qobuz, deezer], description: Defaults to SANCHO_SOURCE }
+                quality: { type: integer, description: "qobuz 1..4, deezer 0..2" }
+      responses:
+        "202": { description: The upgrade job, content: { application/json: { schema: { $ref: "#/components/schemas/Job" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "No user has the track, or it is already at the best quality available", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "422": { description: The track has no ISRC, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /api/v1/upgrades:
+    post:
+      summary: Look for better files for several tracks
+      description: |
+        Give `track_ids` (up to 100) or `quality_status` (the first 100 tracks
+        with that status, lowest level first; `matched` says how many there
+        are). One `upgrade` job per track, repeated requests return the same
+        live jobs. Tracks that cannot be queued come back in `skipped` with a
+        reason: `not_found`, `no_isrc`, `no_owner`, `max_available`. 202 when
+        something was queued, 200 when not.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                track_ids: { type: array, minItems: 1, maxItems: 100, items: { type: integer } }
+                quality_status: { type: string, enum: [ok, below, max_available, unknown] }
+                source: { type: string, enum: [qobuz, deezer] }
+                quality: { type: integer }
+      responses:
+        "200": { description: Nothing was queued, content: { application/json: { schema: { $ref: "#/components/schemas/UpgradeResult" } } } }
+        "202": { description: Accepted, content: { application/json: { schema: { $ref: "#/components/schemas/UpgradeResult" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/tracks/scan:
+    post:
+      summary: Read every file again and record its quality (background)
+      description: |
+        Starts a scan and returns at once (202) with its state; follow it with
+        GET. If one is already running nothing starts and its state is
+        returned. The scan only reads file headers and never modifies a file;
+        a missing file gives a row with status `unknown` and error
+        `file_missing`. At startup the server runs the same scan only for the
+        tracks that have no row yet.
+
+        `check_available: true` also asks Qobuz (only when its account is ok)
+        for the best quality of tracks whose maximum is not known: one search
+        per track, spaced by 1.5 s, at most 200 per scan, and a track is not
+        asked again for 30 days. Without it no request goes to Qobuz.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                check_available: { type: boolean, default: false }
+      responses:
+        "202": { description: Scan state, content: { application/json: { schema: { $ref: "#/components/schemas/ScanStatus" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+    get:
+      summary: Progress of the current or last scan
+      responses:
+        "200": { description: Scan state, content: { application/json: { schema: { $ref: "#/components/schemas/ScanStatus" } } } }
+  # ---- Legacy routes, unchanged for the web UI ----
+  /api/search:
+    get:
+      summary: "Legacy: search tracks in the default source"
+      description: 'Failures answer 400 with `error`, `details` (the cause) and `code`.'
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{message, results[]}" }
+        "400": { description: "{error, details, code}" }
+  /api/downloads:
+    post:
+      summary: "Legacy: download a track for a user (default source)"
+      description: 'Body {id, isrc, user, quality}. quality is required but ignored: the quality used is always 2, as before. It goes through the download queue; the answer is the same (`exists`, `linking`, `downloading`). Failures keep 500 and gain `code`.'
+      responses:
+        "200": { description: Already in the account }
+        "202": { description: Downloading or linking }
+        "500": { description: "{error, details, code}" }
+  /api/downloads/{id}/status:
+    get:
+      summary: "Legacy: status of a download (adds `code` when failed)"
+      description: Read from the job, so it no longer expires. A queued job reads as `downloading`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{downloadId, status, error?, code?}" }
+  /api/search/{isrc}/sample:
+    get:
+      summary: "Legacy: Deezer sample URL"
+      parameters:
+        - { name: isrc, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{message, sample_url}" }
+  /api/tracks:
+    get:
+      summary: "Legacy: every track"
+      responses:
+        "200": { description: Array of tracks }
+  /api/tracks/search:
+    get:
+      summary: "Legacy: search the library by title"
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Array of tracks }
+  /api/tracks/{trackId}/stream:
+    get:
+      summary: "Legacy: audio file of a track"
+      parameters:
+        - { name: trackId, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Audio file }
+  /api/users/{username}/tracks:
+    get:
+      summary: "Legacy: tracks of a user"
+      parameters:
+        - { name: username, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Array of tracks }
+  /api/users/{username}/tracks/{trackId}:
+    delete:
+      summary: "Legacy: remove a track from a user"
+      parameters:
+        - { name: username, in: path, required: true, schema: { type: string } }
+        - { name: trackId, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: "{message}" }
+  /api/library/thumbnails:
+    post:
+      summary: "Legacy: generate album thumbnails"
+      responses:
+        "202": { description: Started }
+  /api/library/thumbnails/status:
+    get:
+      summary: "Legacy: thumbnail generation status"
+      responses:
+        "200": { description: "{isRunning, processed, total, error}" }
+  /api/users:
+    post:
+      summary: "Legacy: register a user"
+      responses:
+        "201": { description: Created }
+    delete:
+      summary: "Legacy: placeholder, does nothing yet"
+      responses:
+        "200": { description: Empty }
+  /api/users/{id}:
+    patch:
+      summary: "Legacy: placeholder, does nothing yet"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Empty }
+  /api/auth:
+    post:
+      summary: "Legacy: check a user's password"
+      responses:
+        "200": { description: Authenticated }
+  /api/proxy:
+    get:
+      summary: "Legacy, only when SANCHO_WEB is not off: CORS proxy for the web UI"
+      responses:
+        "200": { description: Proxied response }
+  /api/index:
+    post:
+      summary: "Legacy, only when SANCHO_WEB is not off: index a folder"
+      responses:
+        "202": { description: Started }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+    apiKey: { type: apiKey, in: header, name: X-API-Key }
+  parameters:
+    source:
+      name: source
+      in: path
+      required: true
+      schema: { type: string, enum: [qobuz, deezer] }
+    jobId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              enum: [no_subscription, login_failed, bad_app_credentials, not_available, quality_not_allowed, timeout, invalid_request, unauthorized, not_configured, unavailable, internal, not_found, api_key_required, user_not_found, conflict, isrc_not_found, interrupted, not_better, isrc_mismatch, duration_mismatch, source_track_not_found, file_missing]
+            message: { type: string }
+    Account:
+      type: object
+      properties:
+        source: { type: string, enum: [qobuz, deezer] }
+        status:
+          type: string
+          enum: [ok, no_subscription, login_failed, bad_app_credentials, not_configured, unavailable]
+        can_search: { type: boolean }
+        can_download: { type: boolean, description: True only when status is ok }
+        plan: { type: string, nullable: true }
+        max_quality: { type: integer, nullable: true, description: "Highest quality level the plan allows (qobuz 1..4, deezer 0..2)" }
+        subscription_ends_at: { type: string, nullable: true }
+        checked_at: { type: string, format: date-time }
+        credentials_source: { type: string, enum: [saved, env, none] }
+        message: { type: string }
+    CredentialsInput:
+      type: object
+      description: "Qobuz: user_id and token required. Deezer: arl."
+      properties:
+        user_id: { type: string }
+        token: { type: string }
+        app_id: { type: string }
+        secrets: { type: array, items: { type: string } }
+        arl: { type: string }
+    Job:
+      type: object
+      description: |
+        A download job. `attempts` counts the tries that failed. A song's own
+        failures (not_available, quality_not_allowed, isrc_not_found) fail the
+        job at once; timeout, unavailable and internal are retried after 30 s
+        and 2 min, up to `max_attempts`. `warning` is `isrc_mismatch` when the
+        file has another ISRC than the one asked (the file's one is indexed).
+      properties:
+        id: { type: string }
+        user: { type: string }
+        source: { type: string, enum: [qobuz, deezer] }
+        source_track_id: { type: string }
+        isrc: { type: string }
+        quality: { type: integer, description: Level asked, already limited to the plan }
+        status: { type: string, enum: [queued, downloading, indexing, success, failed, canceled] }
+        action: { type: string, enum: [download, link, noop, upgrade], description: "upgrade jobs have track_id set and source_track_id track:<id> until the song is found in the source" }
+        attempts: { type: integer }
+        max_attempts: { type: integer }
+        error_code: { type: string, nullable: true }
+        error_message: { type: string, nullable: true }
+        warning: { type: string, nullable: true }
+        track_id: { type: integer, nullable: true }
+        batch_id: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time, nullable: true }
+        finished_at: { type: string, format: date-time, nullable: true }
+        updated_at: { type: string, format: date-time }
+    QueueState:
+      type: object
+      properties:
+        sources:
+          type: array
+          items:
+            type: object
+            properties:
+              source: { type: string, enum: [qobuz, deezer] }
+              paused: { type: boolean }
+              reason: { type: string, nullable: true }
+              message: { type: string, nullable: true }
+              since: { type: string, format: date-time, nullable: true }
+              queued: { type: integer }
+        current: { allOf: [{ $ref: "#/components/schemas/Job" }], nullable: true }
+        queued: { type: integer, description: Jobs waiting, all sources }
+    LibraryTrack:
+      type: object
+      properties:
+        id: { type: integer }
+        title: { type: string }
+        artist: { type: string, nullable: true }
+        album: { type: string, nullable: true }
+        isrc: { type: string, nullable: true }
+        duration_ms: { type: integer, nullable: true }
+        sample_rate: { type: integer, nullable: true }
+        bitrate: { type: integer, nullable: true }
+        channels: { type: integer, nullable: true }
+        file_size: { type: integer, nullable: true }
+        linked_at: { type: string, format: date-time }
+    Quality:
+      type: object
+      description: What is known about the file of a track. See GET /tracks for the level scale and the status rules.
+      properties:
+        codec: { type: string, nullable: true, example: flac }
+        bit_depth: { type: integer, nullable: true }
+        sample_rate: { type: integer, nullable: true, description: Hz }
+        bitrate: { type: integer, nullable: true, description: kbit/s }
+        level: { type: integer, nullable: true, minimum: 0, maximum: 4, description: Actual level of the file; null when it cannot be read }
+        wanted_level: { type: integer, description: Level asked when the file was downloaded (2 for files that were already there) }
+        max_available_level: { type: integer, nullable: true, description: Best level the source offers; null = not known }
+        status: { type: string, enum: [ok, below, max_available, unknown] }
+        source: { type: string, nullable: true, enum: [qobuz, deezer] }
+        source_track_id: { type: string, nullable: true, description: Id of the song in source, when known }
+        checked_at: { type: string, format: date-time, description: When the file was read }
+        error: { type: string, nullable: true, description: "file_missing, or unreadable_file: ..." }
+    QualityTrack:
+      type: object
+      properties:
+        id: { type: integer }
+        title: { type: string }
+        artist: { type: string, nullable: true }
+        album: { type: string, nullable: true }
+        isrc: { type: string, nullable: true }
+        duration_ms: { type: integer, nullable: true }
+        file_size: { type: integer, nullable: true }
+        users: { type: array, items: { type: string }, description: "Only in GET /tracks/{id}" }
+        quality: { allOf: [{ $ref: "#/components/schemas/Quality" }], nullable: true }
+    UpgradeResult:
+      type: object
+      properties:
+        batch_id: { type: string }
+        jobs: { type: array, items: { $ref: "#/components/schemas/Job" } }
+        skipped:
+          type: array
+          items:
+            type: object
+            properties:
+              track_id: { type: integer }
+              reason: { type: string, enum: [not_found, no_isrc, no_owner, max_available] }
+        matched: { type: integer, nullable: true, description: Tracks with the asked quality_status (only for that kind of request); the batch is capped at 100 }
+    ScanStatus:
+      type: object
+      properties:
+        running: { type: boolean }
+        mode: { type: string, enum: ["", missing, all], description: "missing = only tracks without a row (startup); all = every track" }
+        check_available: { type: boolean }
+        started_at: { type: string, format: date-time, nullable: true }
+        finished_at: { type: string, format: date-time, nullable: true }
+        total: { type: integer }
+        processed: { type: integer }
+        unreadable: { type: integer, description: Files that could not be read (status unknown) }
+        available_checked: { type: integer, description: Tracks asked to Qobuz }
+        available_note: { type: string, description: "Why the look-up stopped early: qobuz_<account status>, search_failing, error, or a Qobuz account error code" }
+    TrackResult:
+      type: object
+      properties:
+        source: { type: string }
+        id: { type: string }
+        title: { type: string }
+        artist: { type: string }
+        album: { type: string }
+        duration: { type: integer, description: Seconds }
+        isrc: { type: string, nullable: true }
+        image: { type: string, nullable: true }
+        max_quality: { type: integer, nullable: true }
+        max_bit_depth: { type: integer, nullable: true }
+        max_sample_rate: { type: integer, nullable: true, description: Hz }
