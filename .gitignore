@@ -8,3 +8,7 @@ test/setup_test_env
 test/test_env
 
 .env
+
+# Implementation plans are disposable; only the templates stay versioned
+plans/*
+!plans/_template/
