@@ -21,7 +21,7 @@ docker run -d -p 5400:5400 \
   alebdc/sancho:latest
 ```
 
-Sancho writes the Qobuz values into the streamrip configuration when the container starts. The server listens on port `5400`.
+Sancho writes the Qobuz values into the streamrip configuration when the container starts. The server listens on port `5400`. Qobuz is the default source; to use Deezer instead, set `DEEZER_ARL` and `SANCHO_SOURCE=deezer`.
 
 ## 2. Open the web interface
 

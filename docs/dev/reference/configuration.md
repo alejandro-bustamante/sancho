@@ -13,8 +13,12 @@ This page lists the settings Sancho reads: environment variables, paths and the 
 | `DB_PATH` | `dev` | SQLite database file |
 | `SANCHO_PATH` | `dev` | Root folder for libraries; `LibraryPath` is `<SANCHO_PATH>/library` |
 | `FRONTEND_PATH` | `dev` | Folder with the built client (`index.html`, `_app`) |
+| `SANCHO_SOURCE` | always | Default download source: `qobuz` or `deezer`. Empty or invalid uses `qobuz` (an invalid value logs a warning). Can be changed at runtime with `PUT /api/source`. |
+| `SANCHO_API_KEY` | always | Optional key for every `/api` route. Empty disables the check. |
 
 The Go application reads process environment variables only. It does not load `.env` files.
+
+`RipConfigPath` is the streamrip configuration file the server rewrites on `PUT /api/credentials`: `~/.config/streamrip/config.toml` in production and `<home>/.config/streamrip/config.toml` in development.
 
 ## Fixed production values
 
@@ -56,6 +60,11 @@ Set on the container; read by `entrypoint.sh` at start.
 | `QOBUZ_USER_ID` | Qobuz user ID (or email) |
 | `QOBUZ_APP_ID` | Qobuz application ID |
 | `QOBUZ_SECRETS` | Comma-separated list of Qobuz secrets |
+| `DEEZER_ARL` | Deezer authentication cookie (ARL) |
+| `SANCHO_SOURCE` | Default source: `qobuz` (default) or `deezer` |
+| `SANCHO_API_KEY` | Optional key required on `/api` routes |
+
+The Dockerfile declares empty defaults for `DEEZER_ARL` and `SANCHO_SOURCE="qobuz"`.
 
 `entrypoint.sh` copies `/root/.config/streamrip/config.template.toml` (baked into the image from `config.template.toml` at the repository root) to `config.toml` and replaces these fields:
 
@@ -63,8 +72,9 @@ Set on the container; read by `entrypoint.sh` at start.
 - `email_or_userid` with `QOBUZ_USER_ID`
 - `app_id` with `QOBUZ_APP_ID`
 - `secrets` with the comma-separated `QOBUZ_SECRETS` value formatted as a TOML string array
+- `arl` with `DEEZER_ARL`
 
-Empty variables print a warning and leave the template value. The template downloads into `/sancho` and sets default Qobuz quality `2` (16-bit/44.1 kHz).
+Empty variables print a warning and leave the template value. The template downloads into `/sancho`, sets default Qobuz quality `2` (16-bit/44.1 kHz) and default Deezer quality `1` with an empty `arl`. The configuration is written again at every container start, so changes made with `PUT /api/credentials` last until the container restarts.
 
 ## Docker image
 

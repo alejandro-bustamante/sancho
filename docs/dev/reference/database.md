@@ -85,7 +85,7 @@ Primary key: `(user_id, track_id)`.
 | `track_id` | INTEGER | references `track(id)` |
 | `quality` | INTEGER | check constraint: 0 to 3 |
 | `status` | TEXT | check constraint: `success`, `downloading`, `indexing`, `failed`, `canceled`, `transfered` |
-| `service` | TEXT | provider name, for example `qobuz` |
+| `service` | TEXT | provider name: `qobuz` or `deezer` |
 | `started_at` | TIMESTAMP | default current timestamp |
 | `completed_at` | TIMESTAMP | nullable |
 | `error_message` | TEXT | nullable |
@@ -113,11 +113,13 @@ Queries are grouped by table in `server/database/queries/`:
 | `user.sql` | find by username, insert, update last login |
 | `artist.sql` | find/insert by Deezer ID or normalized name, count albums, delete |
 | `album.sql` | find/insert, exists by Deezer ID, albums without art, update art path, delete |
-| `track.sql` | insert, find by ID or ISRC, search by title, list by date, file path update, exists, delete |
-| `user_track.sql` | add, lookup, exists by username and ISRC, delete, count users per track, list tracks by username |
-| `download_history.sql` | insert, update completion |
+| `track.sql` | insert, find by ID or ISRC, search by title, list by date, filtered list with computed quality and codec, file fields update, exists, delete |
+| `user_track.sql` | add, lookup, exists by username and ISRC, delete, count users per track, list tracks by username (with quality and codec), list users per track, update symlink path |
+| `download_history.sql` | insert, update completion, list history with optional user and status filters |
 
 ## Notes
+
+- `ListTracksByUsername` and `FilterTracks` compute `quality` and `codec` in SQL from `file_path`, `sample_rate` and `bitrate`. The same quality rule is in `server/internal/service/upgrade.go`. Quality levels: `4` FLAC above 96 kHz, `3` FLAC above 48 kHz, `2` other FLAC, `1` lossy at 320 kbps or more, `0` lower lossy. `codec` is the lower-case file extension.
 
 - The test fixture in `test/main.go` creates its own copy of the schema instead of running the migrations. Keep both in sync when adding tables.
 - The `migrations/migrations/` folder at the repository root is empty and unused; the server reads `server/migrations/`.

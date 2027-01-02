@@ -19,8 +19,13 @@ Both paths must be mounted. Everything you want to keep across container replace
 | `QOBUZ_USER_ID` | Qobuz user ID (or email when token auth is off) |
 | `QOBUZ_APP_ID` | Qobuz application ID |
 | `QOBUZ_SECRETS` | Comma-separated Qobuz application secrets |
+| `DEEZER_ARL` | Deezer authentication cookie (ARL) |
+| `SANCHO_SOURCE` | Default download source: `qobuz` (default) or `deezer` |
+| `SANCHO_API_KEY` | Optional key required on every `/api` route (sent as `X-API-Key` or `Authorization: Bearer`). The web interface does not send it. |
 
-At every container start, `entrypoint.sh` copies the streamrip template configuration and replaces the Qobuz values with these variables, then starts the server. If a variable is empty, the container prints a warning and keeps the template value.
+At every container start, `entrypoint.sh` copies the streamrip template configuration and replaces the provider values with these variables, then starts the server. If a variable is empty, the container prints a warning and keeps the template value.
+
+You can change the source and credentials through the API (`PUT /api/source`, `PUT /api/credentials`) while the container runs. Those changes last until the container restarts.
 
 The application reads only process environment variables. It does not load `.env` files.
 

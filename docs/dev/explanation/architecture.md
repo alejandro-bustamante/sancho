@@ -7,12 +7,13 @@ This page describes how Sancho is organized in the code today and how a request 
 - `server/cmd/sancho/main.go`: entry point. Creates the database folder, runs migrations, opens the SQLite connection, builds services and controllers, and starts Gin.
 - `server/cmd/updater/main.go`: standalone tool that reads the ISRC tag of `.flac` and `.mp3` files, fetches data from the Deezer API and rewrites their tags.
 - `server/internal/api/routes.go`: route registration and the handler interfaces it consumes.
-- `server/internal/api/controller/`: HTTP handlers (`music.go`, `library.go`, `user.go`, `proxy.go`) and service interfaces (`interfaces.go`).
+- `server/internal/api/controller/`: HTTP handlers (`music.go`, `library.go`, `user.go`, `proxy.go`, `settings.go`) and service interfaces (`interfaces.go`).
 - `server/internal/api/middleware/cors.go`: CORS middleware (wildcard origin).
-- `server/internal/service/`: `streamrip.go` (search, download, download tracker, Deezer samples, history), `indexer.go` (metadata reading and registration), `file_manager.go` (rename, move, link, delete), `thumbnail_service.go` (ffmpeg thumbnails and tracker), `normalizer.go` (text normalization).
+- `server/internal/api/middleware/apikey.go`: optional API key check for every `/api` route.
+- `server/internal/service/`: `streamrip.go` (search, download, download tracker, Deezer samples, history), `upgrade.go` (replace a track file with a better quality download), `indexer.go` (metadata reading and registration), `file_manager.go` (rename, move, link, delete, replace), `thumbnail_service.go` (ffmpeg thumbnails and tracker), `normalizer.go` (text normalization).
 - `server/internal/repository/`: sqlc-generated `Queries`, row models and prepared statements.
 - `server/internal/model/`: domain structs, search DTOs, status and action types, and row mappers.
-- `server/internal/config/config.go`: global package variables with development and production path sets.
+- `server/internal/config/config.go`: global package variables with development and production path sets, the default source (`SANCHO_SOURCE`, mutable at runtime) and `APIKey`.
 - `client/`: SvelteKit static app (`ssr = false`), one route (`+page.svelte`) that switches three views through the navigation store, stores under `client/src/lib/stores`, components under `client/src/lib/components`, and the API base URL in `client/src/lib/config.ts`.
 - `test/`: fixture generator for local development.
 - `Dockerfile`, `entrypoint.sh`, `.github/workflows/release.yml`: image build, streamrip configuration at start, release automation.
@@ -38,9 +39,19 @@ This page describes how Sancho is organized in the code today and how a request 
 2. `IsTrackLinkedToUserByUsernameAndISRC` checks the `user_track` table.
 3. Existing and linked: returns action `noop` (HTTP 200, status `exists`).
 4. Existing but not linked: `FileManager.LinkTrackToUser` renames and moves the file into place, creates the relative link and inserts `user_track`; returns action `linked` (HTTP 202, status `linking`).
-5. New track: the service creates a download ID, runs `rip --no-db id qobuz track <id>`, and in a goroutine parses the path between `---BEGIN JSON---` and `---END JSON---`, stats the file, calls `Indexer.IndexFile`, links the track to the user, records `download_history`, and updates the in-memory `DownloadTracker`. Returns action `downloading`.
+5. New track: the service creates a download ID, runs `rip --no-db id <source> track <id>`, and in a goroutine parses the path between `---BEGIN JSON---` and `---END JSON---`, stats the file, calls `Indexer.IndexFile`, links the track to the user, records `download_history` with the source as `service`, and updates the in-memory `DownloadTracker`. Returns action `downloading`.
 
-Status is kept in a mutex-protected map; entries for new downloads are removed 15 minutes after creation. The client polls the status endpoint every second.
+The source is `qobuz` or `deezer`; the request can select it and otherwise the server uses the default source. A mutex (`ripMu`) lets only one download or upgrade run at a time, so a new download waits until the running one finishes. Rip errors include the tail of both stdout and stderr, because some errors go to stdout.
+
+Status is kept in a mutex-protected map; entries are removed 15 minutes after the job finishes. The client polls the status endpoint every second.
+
+## Upgrade flow
+
+`POST /api/tracks/:trackId/upgrade` calls `Streamrip.UpgradeTrack`. It starts a background job with a new download ID and responds `202`. The job holds `ripMu`, downloads the requested provider track to a temporary folder, and validates it: the duration must differ by 5 seconds or less from the stored track, and the quality level must be higher than the current file's. `FileManager.ReplaceTrackFile` keeps the old base name, backs up the old file, moves the new file into place, updates the track row and the symlinks of every user linked to the track in one transaction, and restores the old file on failure. The outcome is recorded in `download_history` (quality capped at `3`).
+
+## Settings and credentials
+
+`GET /api/source` and `PUT /api/source` read and change the default source in memory. `PUT /api/credentials` rewrites the keys `email_or_userid`/`password_or_token` (Qobuz) or `arl` (Deezer) in `RipConfigPath` using a temporary file and rename. Both changes last until the container restarts.
 
 ## Indexing and metadata
 
@@ -71,10 +82,10 @@ These behaviors exist in the code today and differ from `guidelines/architecture
 
 - `LibraryHandler` and `UserHandler` call sqlc `Queries` directly instead of going through services.
 - `DELETE /api/users` and `PATCH /api/users/:id` are empty handlers.
-- API routes have no authentication or session check; the username is supplied by the client in paths and bodies. `POST /api/auth` only checks credentials and returns no token.
+- API routes have no session check; the username is supplied by the client in paths and bodies. `POST /api/auth` only checks credentials and returns no token. The optional `SANCHO_API_KEY` check is the only route guard.
 - `GET /api/proxy` fetches any URL supplied by the client.
 - CORS allows every origin (`*`).
-- Search in the music handler is fixed to provider `qobuz` and media type `track`.
+- Search in the music handler is fixed to media type `track`; the provider is `qobuz`, `deezer` or the default source.
 - Interface copy is in Spanish while comments and code identifiers are mixed Spanish and English.
 - `config` exposes package-level variables instead of a constructed value.
 - No automated tests exist; `test/main.go` duplicates the schema for the fixture.

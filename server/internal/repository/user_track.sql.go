@@ -104,7 +104,15 @@ SELECT
   t.duration,
   art.name AS artist,
   alb.title AS album,
-  alb.album_art_path
+  alb.album_art_path,
+  -- quality level: FLAC 2 (<=48kHz), 3 (<=96kHz), 4 (>96kHz); lossy 1 (>=320kbps), else 0
+  CAST(CASE
+    WHEN LOWER(t.file_path) LIKE '%.flac' THEN
+      CASE WHEN t.sample_rate > 96000 THEN 4 WHEN t.sample_rate > 48000 THEN 3 ELSE 2 END
+    WHEN t.bitrate >= 320 THEN 1
+    ELSE 0
+  END AS INTEGER) AS quality,
+  CAST(LOWER(REPLACE(t.file_path, RTRIM(t.file_path, REPLACE(t.file_path, '.', '')), '')) AS TEXT) AS codec
 FROM track AS t
 JOIN user_track AS ut ON t.id = ut.track_id
 JOIN "user" AS u ON ut.user_id = u.id
@@ -121,6 +129,8 @@ type ListTracksByUsernameRow struct {
 	Artist       sql.NullString `json:"artist"`
 	Album        sql.NullString `json:"album"`
 	AlbumArtPath sql.NullString `json:"album_art_path"`
+	Quality      int64          `json:"quality"`
+	Codec        string         `json:"codec"`
 }
 
 func (q *Queries) ListTracksByUsername(ctx context.Context, username string) ([]ListTracksByUsernameRow, error) {
@@ -139,6 +149,8 @@ func (q *Queries) ListTracksByUsername(ctx context.Context, username string) ([]
 			&i.Artist,
 			&i.Album,
 			&i.AlbumArtPath,
+			&i.Quality,
+			&i.Codec,
 		); err != nil {
 			return nil, err
 		}
@@ -151,4 +163,56 @@ func (q *Queries) ListTracksByUsername(ctx context.Context, username string) ([]
 		return nil, err
 	}
 	return items, nil
+}
+
+const listUsersForTrack = `-- name: ListUsersForTrack :many
+SELECT u.id, u.username
+FROM user_track AS ut
+JOIN "user" AS u ON ut.user_id = u.id
+WHERE ut.track_id = ?1
+`
+
+type ListUsersForTrackRow struct {
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+}
+
+func (q *Queries) ListUsersForTrack(ctx context.Context, trackID sql.NullInt64) ([]ListUsersForTrackRow, error) {
+	rows, err := q.query(ctx, q.listUsersForTrackStmt, listUsersForTrack, trackID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUsersForTrackRow{}
+	for rows.Next() {
+		var i ListUsersForTrackRow
+		if err := rows.Scan(&i.ID, &i.Username); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateSymlinkPath = `-- name: UpdateSymlinkPath :exec
+UPDATE user_track
+SET symlink_path = ?1
+WHERE user_id = ?2 AND track_id = ?3
+`
+
+type UpdateSymlinkPathParams struct {
+	SymlinkPath string        `json:"symlink_path"`
+	UserID      sql.NullInt64 `json:"user_id"`
+	TrackID     sql.NullInt64 `json:"track_id"`
+}
+
+func (q *Queries) UpdateSymlinkPath(ctx context.Context, arg UpdateSymlinkPathParams) error {
+	_, err := q.exec(ctx, q.updateSymlinkPathStmt, updateSymlinkPath, arg.SymlinkPath, arg.UserID, arg.TrackID)
+	return err
 }

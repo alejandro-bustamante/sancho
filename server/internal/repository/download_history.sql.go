@@ -59,6 +59,67 @@ func (q *Queries) InsertDownloadHistory(ctx context.Context, arg InsertDownloadH
 	return i, err
 }
 
+const listDownloadHistory = `-- name: ListDownloadHistory :many
+SELECT
+  download_history.id, download_history.user_id, download_history.track_id, download_history.quality, download_history.status, download_history.service, download_history.started_at, download_history.completed_at, download_history.error_message,
+  CAST(COALESCE(u.username, '') AS TEXT) AS username,
+  CAST(COALESCE(t.title, '') AS TEXT) AS title
+FROM download_history
+LEFT JOIN "user" AS u ON download_history.user_id = u.id
+LEFT JOIN track AS t ON download_history.track_id = t.id
+WHERE (CAST(?1 AS TEXT) IS NULL OR u.username = CAST(?1 AS TEXT))
+  AND (CAST(?2 AS TEXT) IS NULL OR download_history.status = CAST(?2 AS TEXT))
+ORDER BY download_history.started_at DESC, download_history.rowid DESC
+LIMIT ?3
+`
+
+type ListDownloadHistoryParams struct {
+	Username sql.NullString `json:"username"`
+	Status   sql.NullString `json:"status"`
+	MaxRows  int64          `json:"max_rows"`
+}
+
+type ListDownloadHistoryRow struct {
+	DownloadHistory DownloadHistory `json:"download_history"`
+	Username        string          `json:"username"`
+	Title           string          `json:"title"`
+}
+
+func (q *Queries) ListDownloadHistory(ctx context.Context, arg ListDownloadHistoryParams) ([]ListDownloadHistoryRow, error) {
+	rows, err := q.query(ctx, q.listDownloadHistoryStmt, listDownloadHistory, arg.Username, arg.Status, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDownloadHistoryRow{}
+	for rows.Next() {
+		var i ListDownloadHistoryRow
+		if err := rows.Scan(
+			&i.DownloadHistory.ID,
+			&i.DownloadHistory.UserID,
+			&i.DownloadHistory.TrackID,
+			&i.DownloadHistory.Quality,
+			&i.DownloadHistory.Status,
+			&i.DownloadHistory.Service,
+			&i.DownloadHistory.StartedAt,
+			&i.DownloadHistory.CompletedAt,
+			&i.DownloadHistory.ErrorMessage,
+			&i.Username,
+			&i.Title,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateDownloadCompletion = `-- name: UpdateDownloadCompletion :exec
 UPDATE download_history
 SET completed_at = CURRENT_TIMESTAMP, status = ?1, error_message = ?2

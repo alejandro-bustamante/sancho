@@ -6,7 +6,7 @@ The project brief — what Sancho is, who it is for, its scope, non-goals and su
 
 ## Features
 
-- Music download through [streamrip](https://github.com/nathom/streamrip). Qobuz is the provider used today.
+- Music download through [streamrip](https://github.com/nathom/streamrip). Qobuz is the default provider; Deezer is also supported.
 - Multi-user support: each user links tracks into their own folder without duplicating files.
 - Web single-page app built with SvelteKit and Tailwind CSS.
 - Go backend with Gin, sqlc and golang-migrate.
@@ -39,7 +39,9 @@ docker run -d -p 5400:5400 \
 - `/data` holds the SQLite database (`/data/database.sancho`).
 - `/sancho` holds the global library (`/sancho/library`) and one `<username>_library` folder per user.
 - `QOBUZ_PASSWORD_OR_TOKEN`, `QOBUZ_USER_ID`, `QOBUZ_APP_ID` and `QOBUZ_SECRETS` (comma-separated) are written into the streamrip configuration at container start by `entrypoint.sh`.
+- Optional: `DEEZER_ARL` for Deezer, `SANCHO_SOURCE` (`qobuz` by default, or `deezer`) and `SANCHO_API_KEY` to require a key on every `/api` route.
 - The server listens on port `5400`.
+- The HTTP API is described in [`docs/dev/reference/http-api.md`](docs/dev/reference/http-api.md); all settings are in [`docs/dev/reference/configuration.md`](docs/dev/reference/configuration.md).
 
 ### Develop locally
 

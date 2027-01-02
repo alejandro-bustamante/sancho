@@ -58,11 +58,11 @@ token_expiry = ""
 # 0, 1, or 2
 # This only applies to paid Deezer subscriptions. Those using deezloader
 # are automatically limited to quality = 1
-quality = 0
+quality = 1
 # An authentication cookie that allows streamrip to use your Deezer account
 # See https://github.com/nathom/streamrip/wiki/Finding-Your-Deezer-ARL-Cookie
 # for instructions on how to find this
-arl = "0e4f03251e64223db4a958cc88460914e9f6a2019d51b8a68c4f15dfbf817837252f98e8f1e9371d227bebc713897a2ca30da579e9a32fa996686a08469b1909a00a31fd6d1c33ba39d180ffa9403d88b7203833515a911f7b79937fe5e00034"
+arl = ""
 # This allows for free 320kbps MP3 downloads from Deezer
 # If an arl is provided, deezloader is never used
 use_deezloader = true

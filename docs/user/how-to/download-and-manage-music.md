@@ -8,7 +8,7 @@ The login page lets you create an account ("Regístrate") or sign in ("Iniciar s
 
 ## Search for a track
 
-In the "Búsqueda" tab, type a title in the search bar and press Enter or select "Buscar". Results come from Qobuz through streamrip. Each card shows the cover, title, artist, album and duration.
+In the "Búsqueda" tab, type a title in the search bar and press Enter or select "Buscar". Results come from the default source (Qobuz by default, or Deezer) through streamrip. Each card shows the cover, title, artist, album and duration.
 
 ## Listen to a sample
 
@@ -22,7 +22,9 @@ Select "Descargar". Sancho sends the download request for the signed-in user wit
 - **Already downloaded by another user**: Sancho creates a link in your folder and points to the existing file.
 - **New download**: streamrip downloads the track, Sancho reads its metadata, moves it into the global library, links it to you and records the download.
 
-A notification follows the download until it succeeds or fails. If streamrip rejects the track or the network fails, the notification shows the error.
+A notification follows the download until it succeeds or fails. If streamrip rejects the track or the network fails, the notification shows the error. Downloads run one at a time, so a new download waits until the running one finishes.
+
+The web interface has no button to change the provider or upgrade a track. Those actions are API calls: see the [HTTP API reference](../../dev/reference/http-api.md).
 
 ## Play from your library
 

@@ -6,8 +6,12 @@ The server exposes a JSON API under `/api`, plus static routes for the client an
 
 - Requests and responses use JSON unless noted. Request bodies need `Content-Type: application/json`.
 - Error responses have the shape `{"error": "<message>", "details": "<optional detail>"}` unless noted.
-- CORS headers allow any origin, any method and the `Content-Type` and `Authorization` headers. `OPTIONS` requests receive `204`.
-- There is no authentication token or session check on API routes. The client signs in by calling `POST /api/auth` and then sends the username in the path or body of later requests.
+- CORS headers allow any origin, any method and the `Content-Type`, `Authorization` and `X-API-Key` headers. `OPTIONS` requests receive `204`.
+- API routes use an optional API key from `SANCHO_API_KEY`. When it is set, every `/api` route needs `X-API-Key: <key>` or `Authorization: Bearer <key>`; a missing or wrong key returns `401` with `{"error": "unauthorized"}`. The web client does not send the key. When the variable is empty, no key is checked.
+- There is no session token on API routes. The client signs in by calling `POST /api/auth` and then sends the username in the path or body of later requests.
+- The download source is `qobuz` or `deezer`. When a request omits `source`, the server uses the default source from `SANCHO_SOURCE` (`qobuz` by default), which can be changed at runtime with `PUT /api/source`.
+- Quality levels used by tracks and filters: `4` FLAC above 96 kHz, `3` FLAC above 48 kHz up to 96 kHz, `2` other FLAC, `1` lossy at 320 kbps or more, `0` lower lossy. The codec is the file extension in lower case.
+- Downloads run one at a time. A new download waits until the running one finishes.
 
 ## Proxy
 
@@ -28,8 +32,10 @@ Starts a download for one track.
 Request body:
 
 ```json
-{ "id": "<provider track id>", "isrc": "<ISRC>", "user": "<username>", "quality": 2 }
+{ "id": "<provider track id>", "isrc": "<ISRC>", "user": "<username>", "quality": 2, "source": "qobuz" }
 ```
+
+`source` is optional; an unknown value returns `400`.
 
 Responses:
 
@@ -47,9 +53,41 @@ Response: `{"downloadId": "...", "status": "<state>"}`. When the state is `faile
 
 States: `downloading`, `indexing`, `success`, `failed`, `canceled`, `transfered`. Unknown IDs return an empty status. Status entries are kept in memory and expire 15 minutes after creation for new downloads. The UI polls this endpoint every second.
 
-### `GET /api/search?q=<text>`
+### `GET /api/downloads?user=&status=&limit=`
 
-Searches Qobuz tracks through streamrip (`rip --no-db search --stdout qobuz track <text>`).
+Lists download history, newest first. `user` and `status` are optional filters. `limit` defaults to `50` and is capped at `500`.
+
+- `200` — list of entries; each entry has the `download_history` fields plus `username` and `title`.
+- `400` — `limit` is not a positive number.
+- `500` — database error.
+
+### `GET /api/source`
+
+Returns the current default source: `{"source": "qobuz"}` or `{"source": "deezer"}`.
+
+### `PUT /api/source`
+
+Changes the default source until the server restarts. Request body: `{"source": "deezer"}`.
+
+- `200` — `{"source": "<source>"}`.
+- `400` — the source is not `qobuz` or `deezer`.
+
+### `PUT /api/credentials`
+
+Rewrites the streamrip configuration file (`RipConfigPath`) with new credentials. The values are not logged. Changes last until the container restarts; `entrypoint.sh` writes the container variables again on start.
+
+- Qobuz: `{"source": "qobuz", "user_id": "...", "token": "..."}` writes `email_or_userid` and `password_or_token`.
+- Deezer: `{"source": "deezer", "arl": "..."}` writes `arl`.
+
+Responses:
+
+- `200` — `{"message": "credentials updated for <source>"}`.
+- `400` — invalid source or missing value.
+- `500` — the configuration file could not be updated (for example, a key is missing in the file).
+
+### `GET /api/search?q=<text>&source=`
+
+Searches tracks through streamrip (`rip --no-db search --stdout <source> track <text>`). `source` is optional and defaults to the current default source. Deezer results map `artist.name` and `album.cover_small` to `artist` and `image`.
 
 Response `200`:
 
@@ -63,7 +101,7 @@ Response `200`:
 }
 ```
 
-- `400` — missing `q` or the search failed.
+- `400` — missing `q`, an unknown `source` or the search failed.
 
 ### `GET /api/search/:isrc/sample`
 
@@ -71,6 +109,29 @@ Looks up a short preview URL on the Deezer public API.
 
 - `200` — `{"message": "Búsqueda completada", "sample_url": "<url>"}`.
 - `400` — the lookup failed.
+
+### `POST /api/tracks/:trackId/upgrade`
+
+Downloads a track again and replaces the library file when the new file has a higher quality level.
+
+Request body: `{"id": "<search result track id>", "source": "qobuz"}`. `source` is optional.
+
+Responses:
+
+- `202` — `{"downloadId": "...", "status": "downloading"}`.
+- `400` — invalid track ID, invalid body or unknown `source`.
+- `404` — track not found.
+- `500` — the upgrade could not start.
+
+The job downloads to a temporary folder and checks the following before replacing the file:
+
+- The length differs by 5 seconds or less from the stored track duration (a different song is rejected).
+- The new quality level is higher than the current one; otherwise the job fails with `not better`.
+- The old file is renamed to `<path>.old` and restored if any step fails.
+- All users linked to the track get their symlink moved to the new file, and the track row and `user_track` rows are updated in one transaction.
+- The result is recorded in `download_history` with status `success` or `failed`. The stored quality is capped at `3` because of the table constraint.
+
+Check the result with `GET /api/downloads/:id/status`.
 
 ## Library
 
@@ -86,9 +147,29 @@ Returns `202` immediately; the walk runs in the background. Audio extensions han
 
 - `400` — invalid body.
 
-### `GET /api/tracks`
+### `GET /api/tracks?user=&artist=&album=&quality_below=`
 
-Returns all track rows from the database sorted by creation date (the `track` table rows as defined by sqlc).
+Returns track rows. With no query parameters, it returns all rows from the database sorted by creation date (the `track` table rows as defined by sqlc).
+
+When at least one of `user`, `artist`, `album` or `quality_below` is present, it returns filtered rows sorted by artist, album and title, with these fields: `id`, `title`, `artist`, `album`, `isrc`, `file_path`, `sample_rate`, `bitrate`, `quality` and `codec`.
+
+- `user` — only tracks linked to that username.
+- `artist` and `album` — case-insensitive substring match.
+- `quality_below` — only tracks with a quality level lower than this number.
+- `400` — `quality_below` is not a number.
+- `500` — database error.
+
+### `POST /api/library/check`
+
+Checks which ISRCs a user already has. Request body: `{"user": "andres", "isrcs": ["..."]}`. The list is required and accepts up to 500 ISRCs.
+
+Response `200` — one entry per ISRC in request order: `{"isrc": "...", "status": "owned|in_library|missing", "track_id": 1}`.
+
+- `owned` — the user links to the track.
+- `in_library` — the track exists in the global library, linked to another user; `track_id` is set.
+- `missing` — no track with that ISRC exists; `track_id` is `null`.
+
+`400` — invalid body or more than 500 ISRCs. `500` — database error.
 
 ### `GET /api/tracks/search?q=<text>`
 
@@ -108,11 +189,12 @@ Returns the tracks linked to a user. Response `200`:
     "duration": { "Int64": 369000, "Valid": true },
     "artist": { "String": "...", "Valid": true },
     "album": { "String": "...", "Valid": true },
-    "album_art_path": { "String": "/sancho/library/.../cover_thumb.jpg", "Valid": true } }
+    "album_art_path": { "String": "/sancho/library/.../cover_thumb.jpg", "Valid": true },
+    "quality": 2, "codec": "flac" }
 ]
 ```
 
-Rows mirror the sqlc row type: nullable fields arrive as `{ "Type": value, "Valid": bool }`. Results are sorted by artist, album and track number. An empty result is returned as `[]`.
+Rows mirror the sqlc row type: nullable fields arrive as `{ "Type": value, "Valid": bool }`. `quality` and `codec` are computed from `file_path`, `sample_rate` and `bitrate` (see the quality levels in Common behavior). Results are sorted by artist, album and track number. An empty result is returned as `[]`.
 
 ### `DELETE /api/users/:username/tracks/:trackId`
 

@@ -81,9 +81,13 @@ type StreamripSearchResult struct {
 			Name string `json:"name"`
 			ID   int    `json:"id"`
 		} `json:"performer"`
+		Artist struct { // deezer
+			Name string `json:"name"`
+		} `json:"artist"`
 		Album struct {
-			Title string `json:"title"`
-			Image struct {
+			Title      string `json:"title"`
+			CoverSmall string `json:"cover_small"` // deezer
+			Image      struct {
 				Small     string `json:"small"`
 				Thumbnail string `json:"thumbnail"`
 				Large     string `json:"large"`

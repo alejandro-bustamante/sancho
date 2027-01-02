@@ -20,6 +20,8 @@ type Querier interface {
 	DeleteArtist(ctx context.Context, id int64) error
 	DeleteTrack(ctx context.Context, id int64) error
 	DeleteUserTrack(ctx context.Context, arg DeleteUserTrackParams) error
+	// Same quality rule as ListTracksByUsername
+	FilterTracks(ctx context.Context, arg FilterTracksParams) ([]FilterTracksRow, error)
 	GetAlbumByDeezerID(ctx context.Context, deezerID sql.NullString) (Album, error)
 	GetAlbumByNormalizedTitleAndArtist(ctx context.Context, arg GetAlbumByNormalizedTitleAndArtistParams) (Album, error)
 	GetAlbumByTrackID(ctx context.Context, trackID int64) (Album, error)
@@ -37,14 +39,18 @@ type Querier interface {
 	InsertTrack(ctx context.Context, arg InsertTrackParams) (Track, error)
 	InsertUser(ctx context.Context, arg InsertUserParams) (User, error)
 	IsTrackLinkedToUserByUsernameAndISRC(ctx context.Context, arg IsTrackLinkedToUserByUsernameAndISRCParams) (int64, error)
+	ListDownloadHistory(ctx context.Context, arg ListDownloadHistoryParams) ([]ListDownloadHistoryRow, error)
 	ListTracksByDate(ctx context.Context) ([]Track, error)
 	ListTracksByUsername(ctx context.Context, username string) ([]ListTracksByUsernameRow, error)
+	ListUsersForTrack(ctx context.Context, trackID sql.NullInt64) ([]ListUsersForTrackRow, error)
 	SearchTracksByISRC(ctx context.Context, isrc sql.NullString) (Track, error)
 	SearchTracksByTitle(ctx context.Context, title sql.NullString) ([]Track, error)
 	TrackExistsByISRC(ctx context.Context, isrc sql.NullString) (int64, error)
 	UpdateAlbumArtPath(ctx context.Context, arg UpdateAlbumArtPathParams) error
 	UpdateDownloadCompletion(ctx context.Context, arg UpdateDownloadCompletionParams) error
 	UpdateLastLogin(ctx context.Context, id int64) error
+	UpdateSymlinkPath(ctx context.Context, arg UpdateSymlinkPathParams) error
+	UpdateTrackFile(ctx context.Context, arg UpdateTrackFileParams) error
 	UpdateTrackFilePath(ctx context.Context, arg UpdateTrackFilePathParams) error
 }
 
