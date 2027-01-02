@@ -71,6 +71,7 @@ type Streamrip struct {
 	indexer     *Indexer
 	fileManager *FileManager
 	queries     *db.Queries
+	ripMu       sync.Mutex // one download at a time
 }
 
 func NewStreamrip(indexer *Indexer, fileManager *FileManager, queries *db.Queries) *Streamrip {
@@ -86,7 +87,7 @@ type streamripJSONOutput struct {
 	DownloadPath string `json:"downloadPath"`
 }
 
-func (s *Streamrip) EnsureTrackForUser(ctx context.Context, songID, user, isrc string, quality int64) (*model.DownloadResult, error) {
+func (s *Streamrip) EnsureTrackForUser(ctx context.Context, songID, user, isrc, source string, quality int64) (*model.DownloadResult, error) {
 	exists, err := s.indexer.IsTrackInLibrary(context.Background(), isrc)
 	if err != nil {
 		return nil, err
@@ -119,38 +120,31 @@ func (s *Streamrip) EnsureTrackForUser(ctx context.Context, songID, user, isrc s
 			return nil, fmt.Errorf("error searching for the song by ISRC in the DB: %w", err)
 		}
 
-		go s.saveDownloadHistory(ctx, downloadID, user, track.ID, quality, string(model.StatusSuccess), "")
+		go s.saveDownloadHistory(ctx, downloadID, user, source, track.ID, quality, string(model.StatusSuccess), "")
 		return &model.DownloadResult{ID: downloadID, Action: model.ActionLinked}, nil
 	}
 
 	s.tracker.SetStatus(downloadID, model.StatusDownloading)
 
-	// cmd := exec.Command("srip", "--no-db", "id", "qobuz", "track", songID)
-	cmd := exec.Command("rip", "--no-db", "id", "qobuz", "track", songID)
+	cmd := exec.Command("rip", "--no-db", "id", source, "track", songID)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	log.Printf("Executing command: %v", cmd.Args)
-	if err := cmd.Start(); err != nil {
-		s.tracker.SetError(downloadID, fmt.Sprintf("start error: %v", err))
-		//To make sure context doesn't timeout
-		ctx = context.Background()
-		go s.saveDownloadHistory(ctx, downloadID, user, 0, 0, "failed", err.Error())
-		return nil, err
-	}
-
-	time.AfterFunc(15*time.Minute, func() {
-		s.tracker.Delete(downloadID)
-	})
-
 	ctx = context.Background()
 	go func() {
-		if err := cmd.Wait(); err != nil {
-			errMsg := fmt.Sprintf("rip error: %v\n%s", err, stderr.String())
+		// Keep the status for a while after finishing (it may wait in line first)
+		defer s.forgetLater(downloadID)
+
+		s.ripMu.Lock()
+		log.Printf("Executing command: %v", cmd.Args)
+		err := cmd.Run()
+		s.ripMu.Unlock()
+		if err != nil {
+			errMsg := fmt.Sprintf("rip error: %v\n%s", err, ripOutput(&stdout, &stderr))
 			s.tracker.SetError(downloadID, errMsg)
-			s.saveDownloadHistory(ctx, downloadID, user, 0, 0, "failed", errMsg)
+			s.saveDownloadHistory(ctx, downloadID, user, source, 0, 0, "failed", errMsg)
 			return
 		}
 
@@ -158,7 +152,7 @@ func (s *Streamrip) EnsureTrackForUser(ctx context.Context, songID, user, isrc s
 		if err != nil {
 			errMsg := fmt.Sprintf("parse error: %v", err)
 			s.tracker.SetError(downloadID, errMsg)
-			s.saveDownloadHistory(ctx, downloadID, user, 0, 0, "failed", errMsg)
+			s.saveDownloadHistory(ctx, downloadID, user, source, 0, 0, "failed", errMsg)
 			return
 		}
 
@@ -168,7 +162,7 @@ func (s *Streamrip) EnsureTrackForUser(ctx context.Context, songID, user, isrc s
 		if err != nil {
 			errMsg := fmt.Sprintf("file not found: %v", err)
 			s.tracker.SetError(downloadID, errMsg)
-			s.saveDownloadHistory(ctx, downloadID, user, 0, 0, "failed", errMsg)
+			s.saveDownloadHistory(ctx, downloadID, user, source, 0, 0, "failed", errMsg)
 			return
 		}
 
@@ -176,7 +170,7 @@ func (s *Streamrip) EnsureTrackForUser(ctx context.Context, songID, user, isrc s
 		if err != nil {
 			errMsg := fmt.Sprintf("indexing error: %v", err)
 			s.tracker.SetError(downloadID, errMsg)
-			s.saveDownloadHistory(ctx, downloadID, user, 0, 0, "failed", errMsg)
+			s.saveDownloadHistory(ctx, downloadID, user, source, 0, 0, "failed", errMsg)
 			return
 		}
 
@@ -184,19 +178,34 @@ func (s *Streamrip) EnsureTrackForUser(ctx context.Context, songID, user, isrc s
 		if err != nil {
 			errMsg := fmt.Sprintf("symlink error: %v", err)
 			s.tracker.SetError(downloadID, errMsg)
-			s.saveDownloadHistory(ctx, downloadID, user, 0, 0, "failed", errMsg)
+			s.saveDownloadHistory(ctx, downloadID, user, source, 0, 0, "failed", errMsg)
 			return
 		}
 
 		s.tracker.SetStatus(downloadID, model.StatusSuccess)
-		s.saveDownloadHistory(ctx, downloadID, user, trackID, quality, "success", "")
+		s.saveDownloadHistory(ctx, downloadID, user, source, trackID, quality, "success", "")
 	}()
 
 	return &model.DownloadResult{ID: downloadID, Action: model.ActionDownloading}, nil
 }
 
+func (s *Streamrip) forgetLater(downloadID string) {
+	time.AfterFunc(15*time.Minute, func() {
+		s.tracker.Delete(downloadID)
+	})
+}
+
 func (s *Streamrip) GetDownloadStatus(id string) (model.DownloadStatus, string) {
 	return s.tracker.Get(id)
+}
+
+// ripOutput returns the tail of rip's output; some errors (IneligibleError) go to stdout.
+func ripOutput(stdout, stderr *bytes.Buffer) string {
+	out := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+	if len(out) > 1000 {
+		out = out[len(out)-1000:]
+	}
+	return out
 }
 
 func extractDownloadPath(output string) (string, error) {
@@ -240,7 +249,7 @@ func (s *Streamrip) SearchSong(source, mediaType, query string) ([]model.Streamr
 	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("error executing search: %v\nstderr: %s", err, stderr.String())
+		return nil, fmt.Errorf("error executing search: %v\n%s", err, ripOutput(&stdout, &stderr))
 	}
 
 	// Parsear el output JSON
@@ -257,7 +266,7 @@ func (s *Streamrip) SearchSong(source, mediaType, query string) ([]model.Streamr
 
 func (s *Streamrip) saveDownloadHistory(
 	ctx context.Context,
-	downloadID, user string,
+	downloadID, user, source string,
 	trackID int64,
 	quality int64,
 	status string,
@@ -274,7 +283,7 @@ func (s *Streamrip) saveDownloadHistory(
 		ID:      downloadID,
 		UserID:  sql.NullInt64{Int64: userData.ID, Valid: userData.ID > 0},
 		Status:  sql.NullString{String: status, Valid: status != ""},
-		Service: sql.NullString{String: "qobuz", Valid: true},
+		Service: sql.NullString{String: source, Valid: true},
 	}
 
 	if errorMsg != "" {

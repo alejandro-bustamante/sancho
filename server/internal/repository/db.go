@@ -54,6 +54,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.deleteUserTrackStmt, err = db.PrepareContext(ctx, deleteUserTrack); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteUserTrack: %w", err)
 	}
+	if q.filterTracksStmt, err = db.PrepareContext(ctx, filterTracks); err != nil {
+		return nil, fmt.Errorf("error preparing query FilterTracks: %w", err)
+	}
 	if q.getAlbumByDeezerIDStmt, err = db.PrepareContext(ctx, getAlbumByDeezerID); err != nil {
 		return nil, fmt.Errorf("error preparing query GetAlbumByDeezerID: %w", err)
 	}
@@ -105,11 +108,17 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.isTrackLinkedToUserByUsernameAndISRCStmt, err = db.PrepareContext(ctx, isTrackLinkedToUserByUsernameAndISRC); err != nil {
 		return nil, fmt.Errorf("error preparing query IsTrackLinkedToUserByUsernameAndISRC: %w", err)
 	}
+	if q.listDownloadHistoryStmt, err = db.PrepareContext(ctx, listDownloadHistory); err != nil {
+		return nil, fmt.Errorf("error preparing query ListDownloadHistory: %w", err)
+	}
 	if q.listTracksByDateStmt, err = db.PrepareContext(ctx, listTracksByDate); err != nil {
 		return nil, fmt.Errorf("error preparing query ListTracksByDate: %w", err)
 	}
 	if q.listTracksByUsernameStmt, err = db.PrepareContext(ctx, listTracksByUsername); err != nil {
 		return nil, fmt.Errorf("error preparing query ListTracksByUsername: %w", err)
+	}
+	if q.listUsersForTrackStmt, err = db.PrepareContext(ctx, listUsersForTrack); err != nil {
+		return nil, fmt.Errorf("error preparing query ListUsersForTrack: %w", err)
 	}
 	if q.searchTracksByISRCStmt, err = db.PrepareContext(ctx, searchTracksByISRC); err != nil {
 		return nil, fmt.Errorf("error preparing query SearchTracksByISRC: %w", err)
@@ -128,6 +137,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.updateLastLoginStmt, err = db.PrepareContext(ctx, updateLastLogin); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateLastLogin: %w", err)
+	}
+	if q.updateSymlinkPathStmt, err = db.PrepareContext(ctx, updateSymlinkPath); err != nil {
+		return nil, fmt.Errorf("error preparing query UpdateSymlinkPath: %w", err)
+	}
+	if q.updateTrackFileStmt, err = db.PrepareContext(ctx, updateTrackFile); err != nil {
+		return nil, fmt.Errorf("error preparing query UpdateTrackFile: %w", err)
 	}
 	if q.updateTrackFilePathStmt, err = db.PrepareContext(ctx, updateTrackFilePath); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateTrackFilePath: %w", err)
@@ -185,6 +200,11 @@ func (q *Queries) Close() error {
 	if q.deleteUserTrackStmt != nil {
 		if cerr := q.deleteUserTrackStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing deleteUserTrackStmt: %w", cerr)
+		}
+	}
+	if q.filterTracksStmt != nil {
+		if cerr := q.filterTracksStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing filterTracksStmt: %w", cerr)
 		}
 	}
 	if q.getAlbumByDeezerIDStmt != nil {
@@ -272,6 +292,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing isTrackLinkedToUserByUsernameAndISRCStmt: %w", cerr)
 		}
 	}
+	if q.listDownloadHistoryStmt != nil {
+		if cerr := q.listDownloadHistoryStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listDownloadHistoryStmt: %w", cerr)
+		}
+	}
 	if q.listTracksByDateStmt != nil {
 		if cerr := q.listTracksByDateStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listTracksByDateStmt: %w", cerr)
@@ -280,6 +305,11 @@ func (q *Queries) Close() error {
 	if q.listTracksByUsernameStmt != nil {
 		if cerr := q.listTracksByUsernameStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listTracksByUsernameStmt: %w", cerr)
+		}
+	}
+	if q.listUsersForTrackStmt != nil {
+		if cerr := q.listUsersForTrackStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listUsersForTrackStmt: %w", cerr)
 		}
 	}
 	if q.searchTracksByISRCStmt != nil {
@@ -310,6 +340,16 @@ func (q *Queries) Close() error {
 	if q.updateLastLoginStmt != nil {
 		if cerr := q.updateLastLoginStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing updateLastLoginStmt: %w", cerr)
+		}
+	}
+	if q.updateSymlinkPathStmt != nil {
+		if cerr := q.updateSymlinkPathStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing updateSymlinkPathStmt: %w", cerr)
+		}
+	}
+	if q.updateTrackFileStmt != nil {
+		if cerr := q.updateTrackFileStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing updateTrackFileStmt: %w", cerr)
 		}
 	}
 	if q.updateTrackFilePathStmt != nil {
@@ -366,6 +406,7 @@ type Queries struct {
 	deleteArtistStmt                         *sql.Stmt
 	deleteTrackStmt                          *sql.Stmt
 	deleteUserTrackStmt                      *sql.Stmt
+	filterTracksStmt                         *sql.Stmt
 	getAlbumByDeezerIDStmt                   *sql.Stmt
 	getAlbumByNormalizedTitleAndArtistStmt   *sql.Stmt
 	getAlbumByTrackIDStmt                    *sql.Stmt
@@ -383,14 +424,18 @@ type Queries struct {
 	insertTrackStmt                          *sql.Stmt
 	insertUserStmt                           *sql.Stmt
 	isTrackLinkedToUserByUsernameAndISRCStmt *sql.Stmt
+	listDownloadHistoryStmt                  *sql.Stmt
 	listTracksByDateStmt                     *sql.Stmt
 	listTracksByUsernameStmt                 *sql.Stmt
+	listUsersForTrackStmt                    *sql.Stmt
 	searchTracksByISRCStmt                   *sql.Stmt
 	searchTracksByTitleStmt                  *sql.Stmt
 	trackExistsByISRCStmt                    *sql.Stmt
 	updateAlbumArtPathStmt                   *sql.Stmt
 	updateDownloadCompletionStmt             *sql.Stmt
 	updateLastLoginStmt                      *sql.Stmt
+	updateSymlinkPathStmt                    *sql.Stmt
+	updateTrackFileStmt                      *sql.Stmt
 	updateTrackFilePathStmt                  *sql.Stmt
 }
 
@@ -408,6 +453,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		deleteArtistStmt:                         q.deleteArtistStmt,
 		deleteTrackStmt:                          q.deleteTrackStmt,
 		deleteUserTrackStmt:                      q.deleteUserTrackStmt,
+		filterTracksStmt:                         q.filterTracksStmt,
 		getAlbumByDeezerIDStmt:                   q.getAlbumByDeezerIDStmt,
 		getAlbumByNormalizedTitleAndArtistStmt:   q.getAlbumByNormalizedTitleAndArtistStmt,
 		getAlbumByTrackIDStmt:                    q.getAlbumByTrackIDStmt,
@@ -425,14 +471,18 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		insertTrackStmt:                          q.insertTrackStmt,
 		insertUserStmt:                           q.insertUserStmt,
 		isTrackLinkedToUserByUsernameAndISRCStmt: q.isTrackLinkedToUserByUsernameAndISRCStmt,
+		listDownloadHistoryStmt:                  q.listDownloadHistoryStmt,
 		listTracksByDateStmt:                     q.listTracksByDateStmt,
 		listTracksByUsernameStmt:                 q.listTracksByUsernameStmt,
+		listUsersForTrackStmt:                    q.listUsersForTrackStmt,
 		searchTracksByISRCStmt:                   q.searchTracksByISRCStmt,
 		searchTracksByTitleStmt:                  q.searchTracksByTitleStmt,
 		trackExistsByISRCStmt:                    q.trackExistsByISRCStmt,
 		updateAlbumArtPathStmt:                   q.updateAlbumArtPathStmt,
 		updateDownloadCompletionStmt:             q.updateDownloadCompletionStmt,
 		updateLastLoginStmt:                      q.updateLastLoginStmt,
+		updateSymlinkPathStmt:                    q.updateSymlinkPathStmt,
+		updateTrackFileStmt:                      q.updateTrackFileStmt,
 		updateTrackFilePathStmt:                  q.updateTrackFilePathStmt,
 	}
 }

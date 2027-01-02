@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 
+	"github.com/alejandro-bustamante/sancho/server/internal/model"
 	db "github.com/alejandro-bustamante/sancho/server/internal/repository"
 	"github.com/gin-gonic/gin"
 )
@@ -74,12 +75,131 @@ func (h *LibraryHandler) IndexFolder(c *gin.Context) {
 }
 
 func (h *LibraryHandler) GetTracks(c *gin.Context) {
+	user, artist, album := c.Query("user"), c.Query("artist"), c.Query("album")
+	below := c.Query("quality_below")
+	if user+artist+album+below != "" {
+		h.filterTracks(c, user, artist, album, below)
+		return
+	}
+
 	tracks, err := h.queries.ListTracksByDate(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error while getting the tracks"})
 		return
 	}
 	c.JSON(http.StatusOK, tracks)
+}
+
+func (h *LibraryHandler) filterTracks(c *gin.Context, user, artist, album, below string) {
+	optional := func(s string) sql.NullString {
+		return sql.NullString{String: s, Valid: s != ""}
+	}
+	params := db.FilterTracksParams{
+		Username: optional(user),
+		Artist:   optional(artist),
+		Album:    optional(album),
+	}
+	if below != "" {
+		level, err := strconv.ParseInt(below, 10, 64)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "quality_below must be a number"})
+			return
+		}
+		params.QualityBelow = sql.NullInt64{Int64: level, Valid: true}
+	}
+
+	tracks, err := h.queries.FilterTracks(c.Request.Context(), params)
+	if err != nil {
+		log.Printf("Error filtering tracks: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error while getting the tracks"})
+		return
+	}
+	c.JSON(http.StatusOK, tracks)
+}
+
+type LibraryCheckRequest struct {
+	User  string   `json:"user" binding:"required"`
+	ISRCs []string `json:"isrcs" binding:"required,max=500"`
+}
+
+type LibraryCheckResult struct {
+	ISRC    string `json:"isrc"`
+	Status  string `json:"status"` // owned, in_library or missing
+	TrackID *int64 `json:"track_id"`
+}
+
+// CheckLibrary tells which ISRCs the user already has
+func (h *LibraryHandler) CheckLibrary(c *gin.Context) {
+	var req LibraryCheckRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request", "details": err.Error()})
+		return
+	}
+
+	ctx := c.Request.Context()
+	results := []LibraryCheckResult{}
+	for _, isrc := range req.ISRCs {
+		result := LibraryCheckResult{ISRC: isrc, Status: "missing"}
+		param := sql.NullString{String: isrc, Valid: isrc != ""}
+
+		track, err := h.queries.SearchTracksByISRC(ctx, param)
+		if err == nil {
+			result.Status = "in_library"
+			result.TrackID = &track.ID
+			var linked int64
+			linked, err = h.queries.IsTrackLinkedToUserByUsernameAndISRC(ctx, db.IsTrackLinkedToUserByUsernameAndISRCParams{
+				Username: req.User,
+				Isrc:     param,
+			})
+			if linked == 1 {
+				result.Status = "owned"
+			}
+		}
+		if err != nil && err != sql.ErrNoRows {
+			log.Printf("Error checking ISRC %s: %v", isrc, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Error while checking the library"})
+			return
+		}
+		results = append(results, result)
+	}
+	c.JSON(http.StatusOK, results)
+}
+
+type DownloadHistoryEntry struct {
+	model.DownloadHistory
+	Username string `json:"username,omitempty"`
+	Title    string `json:"title,omitempty"`
+}
+
+// GetDownloadHistory lists past downloads, newest first
+func (h *LibraryHandler) GetDownloadHistory(c *gin.Context) {
+	limit, err := strconv.ParseInt(c.DefaultQuery("limit", "50"), 10, 64)
+	if err != nil || limit < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "limit must be a positive number"})
+		return
+	}
+	user, status := c.Query("user"), c.Query("status")
+
+	rows, err := h.queries.ListDownloadHistory(c.Request.Context(), db.ListDownloadHistoryParams{
+		Username: sql.NullString{String: user, Valid: user != ""},
+		Status:   sql.NullString{String: status, Valid: status != ""},
+		MaxRows:  min(limit, 500),
+	})
+	if err != nil {
+		log.Printf("Error listing download history: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error while getting the download history"})
+		return
+	}
+
+	entries := []DownloadHistoryEntry{}
+	for _, row := range rows {
+		entries = append(entries, DownloadHistoryEntry{
+			DownloadHistory: model.DownloadHistoryFromDB(row.DownloadHistory),
+			Username:        row.Username,
+			Title:           row.Title,
+		})
+	}
+	c.JSON(http.StatusOK, entries)
 }
 
 func (h *LibraryHandler) GetUserTracks(c *gin.Context) {

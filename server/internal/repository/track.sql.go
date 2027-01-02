@@ -20,6 +20,102 @@ func (q *Queries) DeleteTrack(ctx context.Context, id int64) error {
 	return err
 }
 
+const filterTracks = `-- name: FilterTracks :many
+WITH filtered AS (
+  SELECT
+    t.id,
+    t.title,
+    CAST(COALESCE(art.name, '') AS TEXT) AS artist,
+    CAST(COALESCE(alb.title, '') AS TEXT) AS album,
+    CAST(COALESCE(t.isrc, '') AS TEXT) AS isrc,
+    t.file_path,
+    CAST(COALESCE(t.sample_rate, 0) AS INTEGER) AS sample_rate,
+    CAST(COALESCE(t.bitrate, 0) AS INTEGER) AS bitrate,
+    CAST(CASE
+      WHEN LOWER(t.file_path) LIKE '%.flac' THEN
+        CASE WHEN t.sample_rate > 96000 THEN 4 WHEN t.sample_rate > 48000 THEN 3 ELSE 2 END
+      WHEN t.bitrate >= 320 THEN 1
+      ELSE 0
+    END AS INTEGER) AS quality,
+    CAST(LOWER(REPLACE(t.file_path, RTRIM(t.file_path, REPLACE(t.file_path, '.', '')), '')) AS TEXT) AS codec
+  FROM track AS t
+  LEFT JOIN artist AS art ON t.artist_id = art.id
+  LEFT JOIN album AS alb ON t.album_id = alb.id
+  WHERE (CAST(?2 AS TEXT) IS NULL OR EXISTS (
+      SELECT 1 FROM user_track AS ut
+      JOIN "user" AS u ON ut.user_id = u.id
+      WHERE ut.track_id = t.id AND u.username = CAST(?2 AS TEXT)))
+    AND (CAST(?3 AS TEXT) IS NULL
+      OR LOWER(art.name) LIKE '%' || LOWER(CAST(?3 AS TEXT)) || '%')
+    AND (CAST(?4 AS TEXT) IS NULL
+      OR LOWER(alb.title) LIKE '%' || LOWER(CAST(?4 AS TEXT)) || '%')
+)
+SELECT id, title, artist, album, isrc, file_path, sample_rate, bitrate, quality, codec FROM filtered
+WHERE CAST(?1 AS INTEGER) IS NULL
+  OR quality < CAST(?1 AS INTEGER)
+ORDER BY artist, album, title
+`
+
+type FilterTracksParams struct {
+	QualityBelow sql.NullInt64  `json:"quality_below"`
+	Username     sql.NullString `json:"username"`
+	Artist       sql.NullString `json:"artist"`
+	Album        sql.NullString `json:"album"`
+}
+
+type FilterTracksRow struct {
+	ID         int64  `json:"id"`
+	Title      string `json:"title"`
+	Artist     string `json:"artist"`
+	Album      string `json:"album"`
+	Isrc       string `json:"isrc"`
+	FilePath   string `json:"file_path"`
+	SampleRate int64  `json:"sample_rate"`
+	Bitrate    int64  `json:"bitrate"`
+	Quality    int64  `json:"quality"`
+	Codec      string `json:"codec"`
+}
+
+// Same quality rule as ListTracksByUsername
+func (q *Queries) FilterTracks(ctx context.Context, arg FilterTracksParams) ([]FilterTracksRow, error) {
+	rows, err := q.query(ctx, q.filterTracksStmt, filterTracks,
+		arg.QualityBelow,
+		arg.Username,
+		arg.Artist,
+		arg.Album,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FilterTracksRow{}
+	for rows.Next() {
+		var i FilterTracksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Artist,
+			&i.Album,
+			&i.Isrc,
+			&i.FilePath,
+			&i.SampleRate,
+			&i.Bitrate,
+			&i.Quality,
+			&i.Codec,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getAlbumByTrackID = `-- name: GetAlbumByTrackID :one
 SELECT album.id, album.deezer_id, album.title, album.normalized_title, album.artist_id, album.release_date, album.album_art_path, album.genre, album.total_tracks, album.created_at FROM track
 JOIN album ON track.album_id = album.id
@@ -324,6 +420,34 @@ func (q *Queries) TrackExistsByISRC(ctx context.Context, isrc sql.NullString) (i
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const updateTrackFile = `-- name: UpdateTrackFile :exec
+UPDATE track
+SET file_path = ?1, sample_rate = ?2,
+  bitrate = ?3, channels = ?4, file_size = ?5
+WHERE id = ?6
+`
+
+type UpdateTrackFileParams struct {
+	FilePath   string        `json:"file_path"`
+	SampleRate sql.NullInt64 `json:"sample_rate"`
+	Bitrate    sql.NullInt64 `json:"bitrate"`
+	Channels   sql.NullInt64 `json:"channels"`
+	FileSize   sql.NullInt64 `json:"file_size"`
+	TrackID    int64         `json:"track_id"`
+}
+
+func (q *Queries) UpdateTrackFile(ctx context.Context, arg UpdateTrackFileParams) error {
+	_, err := q.exec(ctx, q.updateTrackFileStmt, updateTrackFile,
+		arg.FilePath,
+		arg.SampleRate,
+		arg.Bitrate,
+		arg.Channels,
+		arg.FileSize,
+		arg.TrackID,
+	)
+	return err
 }
 
 const updateTrackFilePath = `-- name: UpdateTrackFilePath :exec

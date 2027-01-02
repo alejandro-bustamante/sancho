@@ -130,6 +130,13 @@ func MapToTrackPreviews(results []StreamripSearchResult) []TrackPreview {
 			Source:   r.Source,
 			ISRC:     r.Data.ISRC,
 		}
+		// Deezer results use different fields
+		if preview.Artist == "" {
+			preview.Artist = r.Data.Artist.Name
+		}
+		if preview.Image == "" {
+			preview.Image = r.Data.Album.CoverSmall
+		}
 		previews = append(previews, preview)
 	}
 	return previews

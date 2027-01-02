@@ -50,6 +50,13 @@ else
     echo "Advertencia: QOBUZ_SECRETS no está configurado"
 fi
 
+# DEEZER ARL
+if [ -n "$DEEZER_ARL" ]; then
+    echo "Configurando ARL de Deezer..."
+    sed -i "s|^arl = .*|arl = \"$DEEZER_ARL\"|" "$CONFIG_FILE"
+else
+    echo "Advertencia: DEEZER_ARL no está configurado"
+fi
 
 echo "Configuración completada. Iniciando sancho..."
 

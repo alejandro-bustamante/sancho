@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/alejandro-bustamante/sancho/server/internal/config"
 	model "github.com/alejandro-bustamante/sancho/server/internal/model"
@@ -139,30 +141,9 @@ func (fm *FileManager) LinkTrackToUser(ctx context.Context, isrc, user string) (
 		return "", err
 	}
 
-	sanchoRoot := config.SanchoPath
-	libraryRoot := filepath.Join(sanchoRoot, "library")
-
-	relativeTrackPath, err := filepath.Rel(libraryRoot, finalPath)
+	userFilePath, relativeSymlinkTarget, err := symlinkForUser(user, finalPath)
 	if err != nil {
-		return "", fmt.Errorf("error computing relative track path: %w", err)
-	}
-
-	userLibraryDir := filepath.Join(sanchoRoot, fmt.Sprintf("%s_library", user))
-	userFilePath := filepath.Join(userLibraryDir, relativeTrackPath)
-	userDir := filepath.Dir(userFilePath)
-
-	if err := os.MkdirAll(userDir, 0755); err != nil {
-		return "", fmt.Errorf("error creating user directory: %w", err)
-	}
-
-	// Generate relative symlink path (target path relative to symlink location)
-	relativeSymlinkTarget, err := filepath.Rel(userDir, finalPath)
-	if err != nil {
-		return "", fmt.Errorf("error generating relative symlink target: %w", err)
-	}
-
-	if err := os.Symlink(relativeSymlinkTarget, userFilePath); err != nil {
-		return "", fmt.Errorf("error creating symlink: %w", err)
+		return "", err
 	}
 
 	userDB, err := fm.queries.GetUserByUsername(ctx, user)
@@ -180,6 +161,142 @@ func (fm *FileManager) LinkTrackToUser(ctx context.Context, isrc, user string) (
 	}
 
 	return userFilePath, nil
+}
+
+// userLinkPath is where the user's symlink for a library file lives
+func userLinkPath(user, trackPath string) (string, error) {
+	libraryRoot := filepath.Join(config.SanchoPath, "library")
+
+	relativeTrackPath, err := filepath.Rel(libraryRoot, trackPath)
+	if err != nil {
+		return "", fmt.Errorf("error computing relative track path: %w", err)
+	}
+
+	userLibraryDir := filepath.Join(config.SanchoPath, fmt.Sprintf("%s_library", user))
+	return filepath.Join(userLibraryDir, relativeTrackPath), nil
+}
+
+// symlinkForUser creates the symlink and returns its path and relative target
+func symlinkForUser(user, trackPath string) (linkPath, target string, err error) {
+	linkPath, err = userLinkPath(user, trackPath)
+	if err != nil {
+		return "", "", err
+	}
+	userDir := filepath.Dir(linkPath)
+
+	if err := os.MkdirAll(userDir, 0755); err != nil {
+		return "", "", fmt.Errorf("error creating user directory: %w", err)
+	}
+
+	// Generate relative symlink path (target path relative to symlink location)
+	target, err = filepath.Rel(userDir, trackPath)
+	if err != nil {
+		return "", "", fmt.Errorf("error generating relative symlink target: %w", err)
+	}
+
+	if err := os.Symlink(target, linkPath); err != nil {
+		return "", "", fmt.Errorf("error creating symlink: %w", err)
+	}
+	return linkPath, target, nil
+}
+
+// relink moves a user's symlink from one library file to another
+func relink(user, from, to string) (target string, err error) {
+	// Remove both links, so a half done upgrade can be undone too
+	for _, p := range []string{from, to} {
+		link, err := userLinkPath(user, p)
+		if err != nil {
+			return "", err
+		}
+		if err := os.Remove(link); err != nil && !os.IsNotExist(err) {
+			return "", fmt.Errorf("error removing symlink: %w", err)
+		}
+	}
+	_, target, err = symlinkForUser(user, to)
+	return target, err
+}
+
+// ReplaceTrackFile puts newFile in place of the track's file, keeping the old
+// base name, and updates the symlinks and the database. info holds the new
+// file properties. If something fails the old file is restored.
+func (fm *FileManager) ReplaceTrackFile(ctx context.Context, track db.Track, newFile string, info db.UpdateTrackFileParams) (err error) {
+	oldPath := track.FilePath
+	newPath := strings.TrimSuffix(oldPath, filepath.Ext(oldPath)) + filepath.Ext(newFile)
+	backup := oldPath + ".old"
+
+	trackID := sql.NullInt64{Int64: track.ID, Valid: true}
+	users, err := fm.queries.ListUsersForTrack(ctx, trackID)
+	if err != nil {
+		return fmt.Errorf("error listing users for track: %w", err)
+	}
+	if newPath != oldPath {
+		if _, err := os.Stat(newPath); err == nil {
+			return fmt.Errorf("file %s already exists", newPath)
+		}
+	}
+
+	if err := os.Rename(oldPath, backup); err != nil {
+		return fmt.Errorf("error renaming old file: %w", err)
+	}
+	defer func() {
+		if err == nil {
+			return
+		}
+		log.Printf("Upgrade of track %d failed, restoring %s: %v", track.ID, oldPath, err)
+		if newPath != oldPath {
+			os.Remove(newPath)
+		}
+		if rerr := os.Rename(backup, oldPath); rerr != nil {
+			log.Printf("[ERROR] Could not restore %s: %v", backup, rerr)
+			return
+		}
+		for _, u := range users {
+			if _, rerr := relink(u.Username, newPath, oldPath); rerr != nil {
+				log.Printf("[ERROR] Could not restore symlink of %s: %v", u.Username, rerr)
+			}
+		}
+	}()
+
+	if err := os.Rename(newFile, newPath); err != nil {
+		return fmt.Errorf("error moving new file: %w", err)
+	}
+
+	tx, err := fm.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("could not begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+	qtx := fm.queries.WithTx(tx)
+
+	info.FilePath = newPath
+	info.TrackID = track.ID
+	if err := qtx.UpdateTrackFile(ctx, info); err != nil {
+		return fmt.Errorf("error updating track: %w", err)
+	}
+
+	for _, u := range users {
+		target, err := relink(u.Username, oldPath, newPath)
+		if err != nil {
+			return err
+		}
+		err = qtx.UpdateSymlinkPath(ctx, db.UpdateSymlinkPathParams{
+			SymlinkPath: target,
+			UserID:      sql.NullInt64{Int64: u.ID, Valid: true},
+			TrackID:     trackID,
+		})
+		if err != nil {
+			return fmt.Errorf("error updating symlink path: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("error saving changes: %w", err)
+	}
+
+	if err := os.Remove(backup); err != nil {
+		log.Printf("Could not delete %s: %v", backup, err)
+	}
+	return nil
 }
 
 func sanitizeFilename(name string) string {
@@ -261,7 +378,7 @@ func (fm *FileManager) DeleteTrackForUser(ctx context.Context, username string, 
 		globalArtistDir := filepath.Dir(globalAlbumDir)
 
 		if err := os.Remove(track.FilePath); err != nil {
-			return fmt.Errorf("could not remove physical file %s: %w", err)
+			return fmt.Errorf("could not remove physical file %s: %w", track.FilePath, err)
 		}
 
 		if err := removeDirIfEmpty(globalAlbumDir); err != nil {
