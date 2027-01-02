@@ -39,19 +39,21 @@ This page describes how Sancho is organized in the code today and how a request 
 2. `IsTrackLinkedToUserByUsernameAndISRC` checks the `user_track` table.
 3. Existing and linked: returns action `noop` (HTTP 200, status `exists`).
 4. Existing but not linked: `FileManager.LinkTrackToUser` renames and moves the file into place, creates the relative link and inserts `user_track`; returns action `linked` (HTTP 202, status `linking`).
-5. New track: the service creates a download ID, runs `rip --no-db id <source> track <id>`, and in a goroutine parses the path between `---BEGIN JSON---` and `---END JSON---`, stats the file, calls `Indexer.IndexFile`, links the track to the user, records `download_history` with the source as `service`, and updates the in-memory `DownloadTracker`. Returns action `downloading`.
+5. New track: the service creates a download ID, runs `rip --no-db id <source> track <id>`, and in a goroutine parses the path between `---BEGIN JSON---` and `---END JSON---`, stats the file, calls `Indexer.IndexFile`, links the track to the user, records `download_history` with the source as `service`, and updates the in-memory `DownloadTracker`. Returns action `downloading`. Failures record a `failed` history row with the error; a `noop` result records no history.
 
-The source is `qobuz` or `deezer`; the request can select it and otherwise the server uses the default source. A mutex (`ripMu`) lets only one download or upgrade run at a time, so a new download waits until the running one finishes. Rip errors include the tail of both stdout and stderr, because some errors go to stdout.
+The source is `qobuz` or `deezer`; the request can select it and otherwise the server uses the default source. A mutex (`ripMu`) lets only one download or upgrade run at a time, so a new download waits until the running one finishes. Rip errors include the tail of both stdout and stderr, because some errors go to stdout. History rows for `linked` and `download` flows use status `success`.
 
 Status is kept in a mutex-protected map; entries are removed 15 minutes after the job finishes. The client polls the status endpoint every second.
 
 ## Upgrade flow
 
-`POST /api/tracks/:trackId/upgrade` calls `Streamrip.UpgradeTrack`. It starts a background job with a new download ID and responds `202`. The job holds `ripMu`, downloads the requested provider track to a temporary folder, and validates it: the duration must differ by 5 seconds or less from the stored track, and the quality level must be higher than the current file's. `FileManager.ReplaceTrackFile` keeps the old base name, backs up the old file, moves the new file into place, updates the track row and the symlinks of every user linked to the track in one transaction, and restores the old file on failure. The outcome is recorded in `download_history` (quality capped at `3`).
+`POST /api/tracks/:trackId/upgrade` calls `Streamrip.UpgradeTrack`. It starts a background job with a new download ID and responds `202`. The job holds `ripMu`, creates a temporary folder under `SANCHO_PATH`, and runs `rip --folder <tmp> --no-db -q <max> id <source> track <id>` with the highest quality each source accepts (`qobuz`: 4, `deezer`: 2). It rejects output that contains `Persistent error` as an incomplete download.
+
+It then validates the file: the duration must differ by 5 seconds or less from the stored track duration when that value exists, and the quality level must be higher than the current file's. `FileManager.ReplaceTrackFile` keeps the old base name (the extension can change), fails if the target path already exists, backs up the old file as `<path>.old`, moves the new file into place, updates `file_path`, `sample_rate`, `bitrate`, `channels` and `file_size` in the track row and the symlinks of every user linked to the track in one transaction, and restores the old file and symlinks on failure. The outcome is recorded in `download_history` (quality capped at `3`).
 
 ## Settings and credentials
 
-`GET /api/source` and `PUT /api/source` read and change the default source in memory. `PUT /api/credentials` rewrites the keys `email_or_userid`/`password_or_token` (Qobuz) or `arl` (Deezer) in `RipConfigPath` using a temporary file and rename. Both changes last until the container restarts.
+`GET /api/source` and `PUT /api/source` read and change the default source in memory. `PUT /api/credentials` rejects empty values and values with line breaks, then rewrites the keys `email_or_userid`/`password_or_token` (Qobuz) or `arl` (Deezer) in `RipConfigPath` using a temporary file and rename. Both changes last until the container restarts.
 
 ## Indexing and metadata
 

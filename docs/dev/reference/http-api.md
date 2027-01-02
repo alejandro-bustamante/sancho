@@ -11,7 +11,7 @@ The server exposes a JSON API under `/api`, plus static routes for the client an
 - There is no session token on API routes. The client signs in by calling `POST /api/auth` and then sends the username in the path or body of later requests.
 - The download source is `qobuz` or `deezer`. When a request omits `source`, the server uses the default source from `SANCHO_SOURCE` (`qobuz` by default), which can be changed at runtime with `PUT /api/source`.
 - Quality levels used by tracks and filters: `4` FLAC above 96 kHz, `3` FLAC above 48 kHz up to 96 kHz, `2` other FLAC, `1` lossy at 320 kbps or more, `0` lower lossy. The codec is the file extension in lower case.
-- Downloads run one at a time. A new download waits until the running one finishes.
+- Downloads and upgrades run one at a time. A new download or upgrade waits until the running one finishes.
 
 ## Proxy
 
@@ -51,7 +51,7 @@ Returns the in-memory status of a download.
 
 Response: `{"downloadId": "...", "status": "<state>"}`. When the state is `failed`, the response adds `"error": "<message>"`.
 
-States: `downloading`, `indexing`, `success`, `failed`, `canceled`, `transfered`. Unknown IDs return an empty status. Status entries are kept in memory and expire 15 minutes after creation for new downloads. The UI polls this endpoint every second.
+States: `downloading`, `indexing`, `success`, `failed`, `canceled`, `transfered`. Unknown IDs return an empty status. Status entries for downloads and upgrades are kept in memory and expire 15 minutes after the job finishes. The UI polls this endpoint every second.
 
 ### `GET /api/downloads?user=&status=&limit=`
 
@@ -123,11 +123,14 @@ Responses:
 - `404` — track not found.
 - `500` — the upgrade could not start.
 
-The job downloads to a temporary folder and checks the following before replacing the file:
+The job downloads to a temporary folder under `SANCHO_PATH` with the highest quality level the source accepts (`qobuz`: 4, `deezer`: 2), then checks the following before replacing the file:
 
-- The length differs by 5 seconds or less from the stored track duration (a different song is rejected).
+- The length differs by 5 seconds or less from the stored track duration when the track has a duration (a different song is rejected).
+- An output that reports `Persistent error` is rejected as an incomplete download.
 - The new quality level is higher than the current one; otherwise the job fails with `not better`.
-- The old file is renamed to `<path>.old` and restored if any step fails.
+- The target path (old base name with the new extension) must not already exist.
+- The old file is renamed to `<path>.old` and restored if any step fails; the user symlinks are also restored.
+- The new file keeps the old base name, which can change the extension. The track row gets the new `file_path`, `sample_rate`, `bitrate`, `channels` and `file_size`.
 - All users linked to the track get their symlink moved to the new file, and the track row and `user_track` rows are updated in one transaction.
 - The result is recorded in `download_history` with status `success` or `failed`. The stored quality is capped at `3` because of the table constraint.
 
